@@ -181,6 +181,17 @@ const PAGES = {
         'Needs the **Message Content** intent (`ENABLE_PRIVILEGED_INTENTS=true`) and the bot needs **Manage Channels** in the GTB channel.',
     }),
   },
+  overlay: {
+    label: '🎬 Stream overlay', description: 'Switch overlay scenes from Discord', mod: true,
+    build: () => ({
+      title: '🎬 Stream overlay 🔒',
+      description:
+        '`/overlay panel` — posts a control panel here: buttons for **Bonus hunt, Big chat, Tournament, Starting soon, Be right back, Stream ending**, plus ⏱ Countdown, 📣 Announce and ✨ Transition. The panel always shows what is on screen. Pin it in a staff channel.\n' +
+        '`/overlay scene scene: minutes:` — switch scene (minutes = countdown on the full-screen scenes)\n' +
+        '`/overlay announce text: color:` · `/overlay announce-off` · `/overlay countdown minutes:` · `/overlay transition` · `/overlay status`\n\n' +
+        'Changes show on stream within about 2 seconds. The same can be done from Kick chat (`!brb 5`, `!starting 10`, `!scene hunt`, `!announce …`, `!tx`) and with Stream Deck links from the Stream overlay page on the website.',
+    }),
+  },
   trivia: {
     label: '🧠 Trivia', description: 'Questions, scores and leaderboards',
     build: () => ({
