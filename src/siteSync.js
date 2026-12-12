@@ -28,6 +28,8 @@ const state = { last: 0, sent: 0, error: null, total: 0, running: false };
 let timer = null;
 
 const metaOf = key => db.prepare('SELECT origin, note, tmp FROM site_meta WHERE key = ?').get(key);
+/** The member of a rewards entry added on the website (site_meta.uid, siteCmd.js); '' when unknown. */
+const metaUid = key => { try { return db.prepare('SELECT uid FROM site_meta WHERE key = ?').get(key)?.uid || ''; } catch { return ''; } };
 const nameOf = id => db.prepare('SELECT name FROM site_user_names WHERE user_id = ?').get(String(id ?? ''))?.name || '';
 
 /** Looks up Discord usernames for the people in the records (a few per run, remembered in the database). */
@@ -67,7 +69,7 @@ function build() {
     const st = String(r.status || 'Pending').toLowerCase();
     out.push({
       key: `reward:${r.id}`, kind: 'other', site: r.site ? siteOf(r.site) : guessSite(`${r.label} ${r.notes ?? ''}`), status: st === 'paid' ? 'paid' : st === 'cancelled' ? 'cancelled' : 'pending',
-      user: r.username, what: r.label, amount_text: r.reward, note: r.notes,
+      user: r.username, what: r.label, amount_text: r.reward, note: r.notes, user_id: metaUid(`reward:${r.id}`),
       created_at: sec(r.created_at), paid_at: st === 'paid' ? sec(r.updated_at) : null, paid_by: '',
     });
   }

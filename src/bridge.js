@@ -303,6 +303,8 @@ function warn(msg) {
 
 async function handle(ev) {
   if (ev.type === 'ticket.dc_open') return require('./siteTickets').onDcOpen(clientRef, ev, api);
+  if (ev.type === 'event.notify') return require('./siteEvents').notifyEvent(clientRef, process.env.GUILD_ID || clientRef.guilds.cache.first()?.id, ev.data || {}, SITE);   // approved / declined on the Events page
+  if (ev.type === 'payout.post') return require('./payouts').postPayout(clientRef, process.env.GUILD_ID || clientRef.guilds.cache.first()?.id, ev.data || {});   // "Confirm & post" on a website ticket reward
   if (ev.type === 'record.cmd') { const k = await require('./siteCmd').handle(clientRef, ev, api); if (k.length) cmdTouched = true; return; }
   if (ev.type.startsWith('ref.')) return require('./referrals').onEvent(clientRef, ev);
   if (ev.type.startsWith('lossback.')) return require('./commands/lossback').onSiteEvent(clientRef, ev);   // schedule / on-off / new list from the Ticket desk

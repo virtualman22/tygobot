@@ -3,6 +3,8 @@
  *
  * The site sends "record.cmd" events (through the same bridge as tickets and GTB):
  *   pay      mark a claim / reward / lossback as paid        (claims: card updated, member told, ticket renamed — same as the button)
+ *            post: true = also posted in the public payouts channel, without the amount (payouts.js)
+ *            payouts added by hand are told by DM (they have no ticket to be told in)
  *   dq       disqualify                                        (claims: card + member told; rewards: Cancelled; lossbacks: 🚫 and the member can submit again)
  *   delete   remove it from the bot (claim row + rewards entry + card message, or the lossback list entry)
  *   edit     amount / category / source / note
@@ -21,6 +23,7 @@ const { SITES, siteOf, siteLabel } = require('./sites');
 const { notifyLossback } = require('./lossbackNotify');
 
 db.exec(`CREATE TABLE IF NOT EXISTS site_meta (key TEXT PRIMARY KEY, tmp TEXT, origin TEXT, note TEXT);`);
+try { db.exec('ALTER TABLE site_meta ADD COLUMN uid TEXT'); } catch { /* already migrated */ }   // the member of a rewards entry added on the website (for the paid DM)
 
 const ORIGINS = new Set(['', 'discord', 'kick', 'x', 'other']);
 const clean = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -33,26 +36,36 @@ function resolveKey(key) {
   return db.prepare('SELECT key FROM site_meta WHERE tmp = ?').get(key)?.key ?? null;
 }
 
-function setMeta(key, { tmp, origin, note }) {
-  const cur = db.prepare('SELECT * FROM site_meta WHERE key = ?').get(key) ?? { key, tmp: null, origin: '', note: '' };
-  const next = { key, tmp: tmp ?? cur.tmp, origin: origin ?? cur.origin, note: note ?? cur.note };
-  if (!next.tmp && !next.origin && !next.note) db.prepare('DELETE FROM site_meta WHERE key = ?').run(key);
-  else db.prepare('INSERT INTO site_meta (key, tmp, origin, note) VALUES (@key, @tmp, @origin, @note) ON CONFLICT(key) DO UPDATE SET tmp = @tmp, origin = @origin, note = @note').run(next);
+function setMeta(key, { tmp, origin, note, uid }) {
+  const cur = db.prepare('SELECT * FROM site_meta WHERE key = ?').get(key) ?? { key, tmp: null, origin: '', note: '', uid: null };
+  const next = { key, tmp: tmp ?? cur.tmp, origin: origin ?? cur.origin, note: note ?? cur.note, uid: uid ?? cur.uid ?? null };
+  if (!next.tmp && !next.origin && !next.note && !next.uid) db.prepare('DELETE FROM site_meta WHERE key = ?').run(key);
+  else db.prepare('INSERT INTO site_meta (key, tmp, origin, note, uid) VALUES (@key, @tmp, @origin, @note, @uid) ON CONFLICT(key) DO UPDATE SET tmp = @tmp, origin = @origin, note = @note, uid = @uid').run(next);
 }
 const metaOf = key => db.prepare('SELECT * FROM site_meta WHERE key = ?').get(key) ?? null;
 
-async function pay(client, p, by) {
+async function pay(client, p, by, d = {}) {
   const { payClaim } = require('./commands/ticket');
   const { markPaid } = require('./commands/rewards');
+  const { postPayout, dmPaid } = require('./payouts');
+  // what the public post shows: the bot's own data first, the site's copy when the bot has less (e.g. no Discord id)
+  let show = { user_id: d.user_id, user: d.user, what: d.what, kind: d.kind, site: d.site };
   if (p.type === 'claim') {
     const c = db.prepare('SELECT * FROM claims WHERE id = ?').get(p.id);
     if (!c) throw new Error('That claim no longer exists in the bot.');
     if (c.disqualified) throw new Error('That claim was disqualified in Discord.');
     if (!c.paid) await payClaim(client, c, by);
+    show = { user_id: c.user_id !== '0' ? c.user_id : d.user_id, user: c.stake_user || d.user, what: c.what || d.what, kind: c.category || d.kind, site: c.site || d.site };
   } else if (p.type === 'reward') {
     const r = db.prepare('SELECT * FROM rewards WHERE id = ?').get(p.id);
     if (!r) throw new Error('That rewards entry no longer exists in the bot.');
-    if (r.status !== 'Paid') await markPaid(client, r, by);
+    const uid = metaOf(`reward:${r.id}`)?.uid || '';
+    const linkedClaim = db.prepare('SELECT 1 FROM claims WHERE reward_id = ?').get(r.id);
+    if (r.status !== 'Paid') {
+      await markPaid(client, r, by);                                     // a claim's entry: payClaim tells the member
+      if (!linkedClaim && uid) await dmPaid(client, r.guild_id, uid, { amount: r.reward, what: r.label, site: r.site });   // added by hand on the website
+    }
+    show = { user_id: uid || d.user_id, user: r.username || d.user, what: r.label || d.what, kind: d.kind || 'other', site: r.site || d.site };
   } else {
     const e = db.prepare('SELECT * FROM list_entries WHERE id = ?').get(p.id);
     if (!e) throw new Error('That lossback entry no longer exists in the bot.');
@@ -62,7 +75,9 @@ async function pay(client, p, by) {
       await require('./commands/list').refreshMessage(client, e.list_id);
       await notifyLossback(client, e, 'paid');
     }
+    show = { user_id: e.user_id || d.user_id, user: e.name || d.user, what: '', kind: 'lossback', site: e.site || d.site };
   }
+  if (d.post) await postPayout(client, gid(client), show);
 }
 
 async function dq(client, p, by, reason) {
@@ -269,7 +284,7 @@ async function add(client, d, by) {
       .run(g, what || 'Other', name, amount, clean(d.note, 200) || null, by, now, now, site);
     key = `reward:${Number(res.lastInsertRowid)}`;
   }
-  setMeta(key, { tmp: String(d.key), origin: ORIGINS.has(String(d.origin ?? '')) ? String(d.origin ?? '') : '', note: clean(d.note, 200) });
+  setMeta(key, { tmp: String(d.key), origin: ORIGINS.has(String(d.origin ?? '')) ? String(d.origin ?? '') : '', note: clean(d.note, 200), uid: key.startsWith('reward:') && uid ? uid : null });
   await logToGuild(client, g, `➕ <@${by}> registered a **${siteLabel(site)} ${kind}** payout for ${name} (${amount}) from the website.`);
   return key;
 }
@@ -286,7 +301,7 @@ async function handle(client, ev, api) {
       const p = real && parseKey(real);
       if (!p) { if (d.op === 'delete') return []; throw new Error('I could not find that record in the bot (it may still be waiting to be created).'); }
       key = real;
-      if (d.op === 'pay') await pay(client, p, by);
+      if (d.op === 'pay') await pay(client, p, by, d);
       else if (d.op === 'dq') await dq(client, p, by, clean(d.reason, 200));
       else if (d.op === 'delete') await del(client, p, by);
       else if (d.op === 'edit') await edit(client, p, d);

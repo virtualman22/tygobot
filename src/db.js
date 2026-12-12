@@ -248,6 +248,9 @@ for (const col of ['referral_channel TEXT', 'referral_staff_channel TEXT']) {
 // Alt detection (site) -> private staff channel (src/bridge.js)
 try { db.exec('ALTER TABLE settings ADD COLUMN alt_channel TEXT'); } catch { /* already migrated */ }
 
+// Public payouts channel: "Confirm & post" on the website posts a paid payout there, without the amount (src/payouts.js)
+try { db.exec('ALTER TABLE settings ADD COLUMN payouts_channel TEXT'); } catch { /* already migrated */ }
+
 // Migration: templates keep a JSON blob so they can hold any announcement style
 try { db.exec('ALTER TABLE templates ADD COLUMN fields TEXT'); } catch { /* already migrated */ }
 
@@ -257,7 +260,7 @@ const SETTING_COLUMNS = [
   'suggest_channel', 'starboard_channel', 'starboard_threshold', 'ticket_category',
   'xp_enabled', 'automod_links', 'lossback_list_id', 'lossback_tz', 'lossback_code', 'lossback_open_hour', 'lossback_close_hour',
   'lossback_days', 'lossback_open_at', 'lossback_close_at', 'lossback_mode', 'lossback_rev',
-  'referral_channel', 'referral_staff_channel', 'alt_channel',
+  'referral_channel', 'referral_staff_channel', 'alt_channel', 'payouts_channel',
 ];
 
 function getSettings(guildId) {

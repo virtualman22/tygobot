@@ -178,7 +178,11 @@ async function payClaim(client, claim, userId) {
 
   let notified = false;
   let origin = null;
-  try {
+  // added by hand (website "register payout"): its "channel" is the staff claims channel, so tell the winner by DM instead
+  const handAdded = !claim.channel_id || claim.channel_id === '0' || claim.channel_id === claim.card_channel_id;
+  if (handAdded) {
+    notified = await require('../payouts').dmPaid(client, claim.guild_id, claim.user_id, { amount: claim.amount, what: claim.what, site: claim.site });
+  } else try {
     origin = await client.channels.fetch(claim.channel_id);
     const isTicket = String(origin.topic ?? '').startsWith('ticket:');
     await origin.send({
