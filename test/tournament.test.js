@@ -144,3 +144,50 @@ test('last player standing: ends at once, or after the re-entry window', () => {
     assert.equal(t.standings.length, 2);
   }
 });
+
+test('settings saved on the site apply in the lobby and during play', () => {
+  let clock = 0;
+  const lv = (min, ante = 0) => [{ sb: 10, bb: 20, ante, min }, { sb: 20, bb: 40, ante, min }, { sb: 50, bb: 100, ante, min }];
+  const base = { eid: '7', stack: 1000, perTable: 6, lateLevel: 1, antes: false, decision: 20, levels: lv(10, 5) };
+  const t = new Tournament(base, { now: () => clock, rand: rng(9) });
+  // nothing changed: nothing announced
+  assert.deepEqual(t.applyConfig(base).changed, []);
+  // lobby: everything applies, stack too
+  let r = t.applyConfig({ ...base, stack: 5000, antes: true, levels: lv(15, 5), felt: 'crimson', deck: 'four' });
+  assert.deepEqual(r.changed.sort(), ['antes', 'blind schedule', 'card deck', 'starting stack', 'table colour'].sort());
+  assert.equal(t.levelMsLeft(), 15 * 60000);
+  assert.equal(t.level().ante, 5);
+  assert.deepEqual(t.summary().look, { felt: 'crimson', deck: 'four' });
+  t.register('a', { name: 'A' }); t.register('b', { name: 'B' }); t.start();
+  assert.equal(t.players.get('a').stack, 5000);
+  // 4 minutes into a 15 minute level, staff make levels 10 minutes: 6 left, not 10 or 15
+  clock += 4 * 60000; t.tick();
+  r = t.applyConfig({ ...base, stack: 9999, perTable: 9, antes: true, levels: [{ sb: 25, bb: 50, ante: 10, min: 10 }, ...lv(10, 5).slice(1)], decision: 40 });
+  assert.ok(r.changed.includes('blind schedule') && r.changed.includes('decision time'));
+  assert.deepEqual(r.kept.sort(), ['players per table', 'starting stack']);
+  assert.equal(t.cfg.stack, 5000); assert.equal(t.cfg.perTable, 6);
+  assert.equal(t.levelEndsAt - clock, 6 * 60000);
+  assert.deepEqual(t.level(), { sb: 25, bb: 50, ante: 10, min: 10 });
+  assert.equal(t.summary().blinds.sb, 25);
+  // shorter than the time already played: the level ends on the next tick
+  r = t.applyConfig({ ...base, antes: true, levels: lv(3, 5), decision: 40 });
+  t.tick();
+  assert.equal(t.levelIdx, 1);
+  assert.equal(t.levelEndsAt - clock, 3 * 60000);
+  // antes switched off mid-game: the current level shows no ante
+  t.applyConfig({ ...base, antes: false, levels: lv(3, 5), decision: 40 });
+  assert.equal(t.level().ante, 0);
+  // fewer levels than the one being played: stays on the last one
+  t.applyConfig({ ...base, levels: lv(3).slice(0, 1), decision: 40 });
+  assert.equal(t.levelIdx, 0);
+  // paused: the remaining time is kept as levelLeft
+  t.pause(); const left = t.levelLeft;
+  t.applyConfig({ ...base, levels: [{ sb: 10, bb: 20, ante: 0, min: 6 }], decision: 40 });
+  assert.ok(t.levelLeft > left);
+  assert.ok(t.chat.some(c => c.role === 'system' && /Staff updated the settings/.test(c.text)));
+  // survives a restart
+  const back = Tournament.fromJSON(JSON.parse(JSON.stringify(t.toJSON())), { now: () => clock });
+  assert.equal(back.cfg.levels[0].min, 6);
+  t.finish && (t.status = 'finished');
+  assert.deepEqual(t.applyConfig({ ...base, stack: 1 }).changed, []);
+});

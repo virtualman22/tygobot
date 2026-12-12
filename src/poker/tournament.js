@@ -48,8 +48,19 @@ function normConfig(c = {}) {
     bankHands: int(c.bankHands, 10, 0, 1000),
     offlineMin: int(c.offlineMin, 0, 0, 120),
     showdown: int(c.showdown, 6, 1, 15),
+    // the event's table colour and card deck: only passed on to the browsers, the game itself ignores them
+    felt: /^[a-z0-9_-]{1,40}$/i.test(String(c.felt ?? '')) ? String(c.felt) : '',
+    deck: /^[a-z0-9_-]{1,40}$/i.test(String(c.deck ?? '')) ? String(c.deck) : '',
   };
 }
+
+// how applyConfig() names each setting in the chat
+const CFG_NAMES = {
+  title: 'name', stack: 'starting stack', perTable: 'players per table', antes: 'antes', levels: 'blind schedule',
+  lateLevel: 'late registration', reentries: 're-entries', decision: 'decision time', timebank: 'time bank',
+  bankHands: 'time bank refills', offlineMin: 'offline removal', showdown: 'showdown time', felt: 'table colour', deck: 'card deck',
+};
+const LOCKED_AFTER_START = ['stack', 'perTable'];   // seats and chips already handed out: these only change in the lobby
 
 class Tournament {
   constructor(cfg, opts = {}) {
@@ -201,6 +212,36 @@ class Tournament {
     const L = this.level();
     this.sys(`Staff moved to level ${i + 1}: blinds ${L.sb}/${L.bb}${L.ante ? `, ante ${L.ante}` : ''}`);
     this.touch(); return null;
+  }
+
+  /**
+   * New settings from the site, applied in place (lobby, running or paused). Blinds, antes and minutes count from the
+   * next hand; the level clock keeps the time already played in the current level (shorter minutes can end it at once).
+   * Starting stack and players per table only change in the lobby. Returns { changed: [names], kept: [names] }.
+   */
+  applyConfig(raw) {
+    const res = { changed: [], kept: [] };
+    if (this.status === 'finished') return res;
+    const o = this.cfg, n = normConfig({ ...raw, eid: o.eid });
+    const started = this.status !== 'lobby';
+    if (started) for (const k of LOCKED_AFTER_START) if (n[k] !== o[k]) { res.kept.push(CFG_NAMES[k]); n[k] = o[k]; }
+    for (const k of Object.keys(CFG_NAMES)) if (JSON.stringify(n[k]) !== JSON.stringify(o[k])) res.changed.push(k);
+    if (!res.changed.length) return res;
+    const wasOpen = this.lateOpen();
+    const played = started ? Math.max(0, this.level().min * 60000 - this.levelMsLeft()) : 0;
+    this.cfg = n;
+    if (this.levelIdx > n.levels.length - 1) this.levelIdx = n.levels.length - 1;
+    if (started) {
+      const left = Math.max(0, this.level().min * 60000 - played);
+      if (this.status === 'running') this.levelEndsAt = this.now() + left; else this.levelLeft = left;
+      if (n.timebank < o.timebank) for (const p of this.active()) p.bank = Math.min(p.bank, n.timebank);
+    }
+    this.sys(`Staff updated the settings: ${res.changed.map(k => CFG_NAMES[k]).join(', ')}`
+      + (res.kept.length ? ` (${res.kept.join(' and ')} stay as they were: play has started)` : ''));
+    if (started && wasOpen && !this.lateOpen()) this.sys('Late registration is closed');
+    res.changed = res.changed.map(k => CFG_NAMES[k]);
+    this.touch();
+    return res;
   }
 
   /** Staff removal, or auto-removal of an offline player. Mid-hand: folded now, out at the end of the hand. */
@@ -490,6 +531,7 @@ class Tournament {
       cfg: { stack: this.cfg.stack, perTable: this.cfg.perTable, decision: this.cfg.decision, timebank: this.cfg.timebank,
         bankHands: this.cfg.bankHands, showdown: this.cfg.showdown, antes: this.cfg.antes, offlineMin: this.cfg.offlineMin,
         levels: this.cfg.levels.map((l, i) => ({ ...this.level(i) })) },
+      look: { felt: this.cfg.felt, deck: this.cfg.deck },
       standings: this.standings,
       startedAt: this.startedAt,
     };

@@ -5,7 +5,9 @@
  *   Site:     config 'poker_ws_url' = wss://<railway domain>/poker
  *   Auth:     poker.php signs { uid, name, avatar, eid, play, staff, exp } with HMAC-SHA256 over the bridge secret;
  *             the browser sends it as its first message. Only pages on SITE_URL may connect (Origin check).
- *   Config:   fetched from the site (api_bridge action poker_config) when a room opens, and again by staff "reload"
+ *   Config:   fetched from the site (api_bridge action poker_config) when a room opens, then checked again every 10 s
+ *             while someone has the table open (every minute otherwise) and when staff press RELOAD SETTINGS;
+ *             a change saved on the site is applied in place, before or during play (see Tournament.applyConfig)
  *   Results:  final standings go back to the site (poker_result) and are retried until the site says ok
  *   Restarts: every room is saved to SQLite (poker_rooms) a couple of times a second at most; see tournament.js fromJSON
  */
@@ -65,16 +67,44 @@ async function fetchConfig(eid) {
   return { ...(j.poker || {}), eid, title: j.event?.title || 'Poker tournament' };
 }
 
+/**
+ * Keeps a room on the settings saved on the site: polled every SYNC_MS while someone has the table open (SYNC_IDLE_MS
+ * otherwise) and right after a room loads. Only a change on the site is applied (room.cfgFp), so a setting the
+ * tournament keeps after the start (starting stack, seats) is not announced again on every poll. force: staff pressed
+ * SYNC, errors are thrown to them.
+ */
+const SYNC_MS = 10_000, SYNC_IDLE_MS = 60_000;
+async function syncConfig(room, force = false) {
+  if (!bridge.enabled() || room.syncing || room.t.status === 'finished') return null;
+  const now = Date.now();
+  if (!force && now - room.syncAt < (room.clients.size ? SYNC_MS : SYNC_IDLE_MS)) return null;
+  room.syncing = true; room.syncAt = now;
+  try {
+    const cfg = await fetchConfig(room.eid);
+    const fp = JSON.stringify(cfg);
+    if (fp === room.cfgFp && !force) return null;
+    room.cfgFp = fp;
+    const r = room.t.applyConfig(cfg);
+    if (r.changed.length) { broadcast(room); save(room, true); }
+    return r;
+  } catch (e) {
+    if (force) throw e;
+    if (now - (room.syncErrAt || 0) > 300_000) { room.syncErrAt = now; console.error('[poker] settings sync failed for room', room.eid + ':', e.message); }
+    return null;
+  } finally { room.syncing = false; }
+}
+
 const loading = new Map();
 async function getRoom(eid) {
   if (rooms.has(eid)) return rooms.get(eid);
   if (loading.has(eid)) return loading.get(eid);
   const p = (async () => {
     const row = db.prepare('SELECT data, result_sent FROM poker_rooms WHERE eid = ?').get(eid);
-    let t;
-    if (row) t = Tournament.fromJSON(JSON.parse(row.data), { onEvent: e => onEvent(eid, e) });
-    else t = new Tournament(await fetchConfig(eid), { onEvent: e => onEvent(eid, e) });
-    const room = { eid, t, clients: new Set(), lastRev: -1, savedRev: -1, savedAt: 0, resultSent: row ? !!row.result_sent : false, resultTry: 0 };
+    let t, cfgFp = null, syncAt = 0;
+    if (row) t = Tournament.fromJSON(JSON.parse(row.data), { onEvent: e => onEvent(eid, e) });   // syncs with the site on the first tick
+    else { const cfg = await fetchConfig(eid); cfgFp = JSON.stringify(cfg); syncAt = Date.now(); t = new Tournament(cfg, { onEvent: e => onEvent(eid, e) }); }
+    const room = { eid, t, clients: new Set(), lastRev: -1, savedRev: -1, savedAt: 0, resultSent: row ? !!row.result_sent : false, resultTry: 0,
+      cfgFp, syncAt, syncing: false, syncErrAt: 0 };
     rooms.set(eid, room);
     return room;
   })().finally(() => loading.delete(eid));
@@ -202,14 +232,11 @@ async function onMessage(c, raw) {
     case 'remove': if (staffOnly()) err = t.remove(String(m.pid || '')); break;
     case 'reload':
       if (!staffOnly()) break;
-      if (t.status !== 'lobby') { err = 'Settings can only change before the start'; break; }
+      if (t.status === 'finished') { err = 'The tournament is over'; break; }
       try {
-        const cfg = await fetchConfig(room.eid);
-        const fresh = new Tournament(cfg, { onEvent: e => onEvent(room.eid, e) });
-        for (const p of t.players.values()) fresh.players.set(p.pid, p);
-        fresh.chat = t.chat; fresh.chatSeq = t.chatSeq; fresh.rev = t.rev + 1;
-        fresh.sys('Staff reloaded the tournament settings');
-        room.t = fresh;
+        const r = await syncConfig(room, true);
+        if (!r) err = 'Settings are being checked right now, try again in a second';
+        else if (!r.changed.length) err = 'Already up to date: the table uses the settings saved on the site';
       } catch (e) { err = 'Could not reload: ' + e.message; }
       break;
     case 'reset':
@@ -219,7 +246,7 @@ async function onMessage(c, raw) {
         const fresh = new Tournament(cfg, { onEvent: e => onEvent(room.eid, e) });
         fresh.chatSeq = t.chatSeq; fresh.rev = t.rev + 1;
         fresh.sys(`${u.name} reset the tournament: everyone can join again`);
-        room.t = fresh; room.resultSent = false;
+        room.t = fresh; room.resultSent = false; room.cfgFp = JSON.stringify(cfg); room.syncAt = Date.now();
         for (const x of room.clients) x.chatId = 0;
         save(room, true);
       } catch (e) { err = 'Could not reset: ' + e.message; }
@@ -273,6 +300,7 @@ function start() {
         broadcast(room);
         save(room);
         sendResult(room);
+        syncConfig(room).catch(() => {});
       } catch (e) { console.error('[poker] tick error in room', room.eid, e); }
     }
   }, TICK_MS).unref();
