@@ -111,22 +111,42 @@ async function sendResult(room) {
 // ───────────── views ─────────────
 function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 
-function stateFor(room, c) {
+/**
+ * Only what changed for this viewer is sent: 'tour' (shared summary), 'players' (shared list), 'table' (the table they
+ * see) and 'me' are left out when they are the same as last time, and nothing is sent at all when nothing changed.
+ * The browser keeps the last copy of whatever was left out. Shared parts are built once per broadcast (cache), and
+ * everyone not seated at a table shares one view of it (no hole cards in it).
+ */
+function sendState(room, c, cache = null, force = false) {
   const t = room.t;
+  cache = cache || newCache(room);
   const me = t.me(c.user.uid);
   let tid = me && me.table ? me.table : c.watch;
   if (!t.tables.some(x => x.id === tid)) tid = t.tables[0] ? t.tables[0].id : 0;
   c.watch = tid;
+  let tableS = 'null';
+  if (tid && me && me.table === tid) tableS = JSON.stringify(t.tableView(tid, c.user.uid));
+  else if (tid) { if (!cache.tables.has(tid)) cache.tables.set(tid, JSON.stringify(t.tableView(tid, null))); tableS = cache.tables.get(tid); }
+  const meS = JSON.stringify(me);
   const chat = t.chat.filter(m => m.id > c.chatId);
-  if (chat.length) c.chatId = chat[chat.length - 1].id;
-  return { t: 'state', now: Date.now(), tour: t.summary(), me, table: tid ? t.tableView(tid, c.user.uid) : null,
-    players: t.playersView(), chat };
+  const s = c.sent || (c.sent = {});
+  const parts = [];
+  if (force || cache.tour !== s.tour) { parts.push('"tour":' + cache.tour); s.tour = cache.tour; }
+  if (force || cache.players !== s.players) { parts.push('"players":' + cache.players); s.players = cache.players; }
+  if (force || tableS !== s.table) { parts.push('"table":' + tableS); s.table = tableS; }
+  if (force || meS !== s.me) { parts.push('"me":' + meS); s.me = meS; }
+  if (chat.length) { parts.push('"chat":' + JSON.stringify(chat)); c.chatId = chat[chat.length - 1].id; }
+  if (!parts.length || c.ws.readyState !== 1) return;
+  c.ws.send('{"t":"state","now":' + Date.now() + (force ? ',"full":true' : '') + ',' + parts.join(',') + '}');
 }
+
+function newCache(room) { return { tour: JSON.stringify(room.t.summary()), players: JSON.stringify(room.t.playersView()), tables: new Map() }; }
 
 function broadcast(room) {
   if (room.t.rev === room.lastRev) return;
   room.lastRev = room.t.rev;
-  for (const c of room.clients) send(c.ws, stateFor(room, c));
+  const cache = newCache(room);
+  for (const c of room.clients) sendState(room, c, cache);
 }
 
 function syncOnline(room, uid) {
@@ -147,7 +167,7 @@ async function onMessage(c, raw) {
   if (!c.user) {
     if (m.op !== 'auth') return;
     const u = verifyToken(m.token);
-    if (!u) { send(c.ws, { t: 'fatal', msg: 'Your session expired. Reload the page.' }); return c.ws.close(); }
+    if (!u) { send(c.ws, { t: 'fatal', code: 'auth', msg: 'Your seat ticket expired or could not be checked. Reload the page.' }); return c.ws.close(); }
     let room;
     try { room = await getRoom(u.eid); }
     catch (e) { send(c.ws, { t: 'fatal', msg: 'The poker room could not open: ' + e.message }); return c.ws.close(); }
@@ -155,7 +175,7 @@ async function onMessage(c, raw) {
     room.clients.add(c);
     syncOnline(room, u.uid);
     send(c.ws, { t: 'hello', you: { uid: u.uid, name: u.name, play: u.play, staff: u.staff, guest: u.guest } });
-    send(c.ws, stateFor(room, c));
+    sendState(room, c, null, true);
     return;
   }
 
@@ -167,7 +187,7 @@ async function onMessage(c, raw) {
     case 'leave': err = t.unregister(u.uid); break;
     case 'act': err = t.act(u.uid, String(m.a || ''), Number(m.to) || 0); break;
     case 'sitout': err = t.sitOut(u.uid, !!m.v); break;
-    case 'watch': c.watch = Number(m.table) || 0; send(c.ws, stateFor(room, c)); return;
+    case 'watch': c.watch = Number(m.table) || 0; sendState(room, c, null, true); return;
     case 'chat': {
       if (u.guest) { err = 'Log in to chat'; break; }
       if (now - (c.chatAt || 0) < 1200) { err = 'Slow down a little'; break; }

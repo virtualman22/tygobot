@@ -477,9 +477,11 @@ class Tournament {
     const L = this.level(), N = this.level(this.levelIdx + 1);
     const chips = act.reduce((s, p) => s + p.stack, 0);
     return {
-      eid: this.cfg.eid, title: this.cfg.title, status: this.status, now: this.now(),
+      eid: this.cfg.eid, title: this.cfg.title, status: this.status,
       level: this.levelIdx + 1, blinds: L, next: this.levelIdx + 1 < this.cfg.levels.length ? N : null,
-      levelMs: this.levelMsLeft(), levelEndsAt: this.status === 'running' ? this.levelEndsAt : 0,
+      // nothing here may change by itself every moment (the server compares it to skip sending): while running the
+      // browser counts down to levelEndsAt itself
+      levelMs: this.status === 'running' ? 0 : this.levelMsLeft(), levelEndsAt: this.status === 'running' ? this.levelEndsAt : 0,
       lateOpen: this.lateOpen(), lateLevel: this.cfg.lateLevel, reentries: this.cfg.reentries,
       left: act.length, entries: [...this.players.values()].reduce((s, p) => s + p.entries, 0),
       registered: [...this.players.values()].filter(p => p.status === 'registered').length,
