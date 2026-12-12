@@ -43,4 +43,7 @@ for (const file of fs.readdirSync(eventsDir).filter(f => f.endsWith('.js'))) {
 client.on('error', error => console.error('Discord client error:', error));
 process.on('unhandledRejection', error => console.error('Unhandled promise rejection:', error));
 
+// Poker room server (HTTP + WebSocket on PORT). It never stops the bot from starting.
+try { require('./src/poker/server').start(); } catch (e) { console.error('[poker] could not start:', e); }
+
 client.login(process.env.DISCORD_TOKEN);

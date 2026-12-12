@@ -85,3 +85,22 @@ Developer Portal → your bot → *Message Content Intent* ON, and on Railway se
 - Old ticket channels that existed before this update are picked up on their first new message.
 - **＋ Open a Discord ticket for a member** (Tickets page): choose the category and the member (search registered members, or paste a Discord ID). The bot creates the private channel exactly like the panel button, posts your optional first message, and the ticket opens on the site.
 - **Forms**: when a member (or staff inside their ticket) opens the claim form or the lossback form, the Stake username and the wallet linked on the website are filled in. The site is asked with a 1.5 s limit, so a slow site only means an empty form. (The forms have no Kick field.)
+
+
+## Poker tournaments on the website (poker.php)
+
+No-Limit Hold'em tournaments played on the site. The game runs inside the bot (`src/poker/`); the site only shows the table.
+Needs the same link as above (SITE_URL + BRIDGE_SECRET).
+
+1. **Railway**: bot service → *Settings → Networking → Generate Domain* (the port is the `PORT` Railway gives the service; the poker server listens on it). Check `https://<that domain>/health` says `ok`.
+2. **Website** `config.local.php`:
+
+       'poker_ws_url' => 'wss://<that domain>/poker',
+
+3. **Events admin**: make an event of type *Poker tournament*. The **Poker room** box sets the stack, players per table, blind schedule (antes, minutes per level), late registration level, re-entries, decision time, time bank, offline auto-remove and showdown speed. Approve the players as usual.
+4. **Running it**: open the table (*Open the table* in the admin, or the button on the Events page). Approved players press *Take my seat*; staff press *Start* in the staff box. Staff can pause / resume, move the level up or down, remove a player, reload the settings (before the start) and reset.
+
+- Only pages on SITE_URL can connect, with a seat ticket signed by the site (6 hours; reloading the page gets a new one). Guests and members who are not approved can watch, never see hole cards, and guests cannot chat.
+- A redeploy pauses the tournament: the hand being played is cancelled (stacks go back to how they were before it) and staff press *Resume*.
+- When it ends, the final standings are sent to the site: the event is marked finished and the Events page shows them.
+- Optional variable: `POKER_ORIGINS` (comma-separated extra hostnames allowed to connect, e.g. a staging site).
