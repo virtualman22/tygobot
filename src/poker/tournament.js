@@ -14,6 +14,7 @@
  *                 hand boundary; a hand in progress during a restart is simply void and the tournament comes back paused
  */
 const { Hand } = require('./hand');
+const { describe } = require('./cards');
 
 const DEFAULT_LEVELS = [
   [10, 20], [15, 30], [25, 50], [50, 100], [75, 150], [100, 200], [150, 300], [200, 400], [300, 600], [400, 800],
@@ -86,6 +87,8 @@ class Tournament {
     this.standings = null;
     this.rev = 0;               // bumps on every change; the server broadcasts when it moves
     this.soloSince = 0;
+    this.approved = null;       // approved sign-ups from the site, see setApproved()
+    this.approvedS = '';
   }
 
   touch() { this.rev++; }
@@ -242,6 +245,26 @@ class Tournament {
     res.changed = res.changed.map(k => CFG_NAMES[k]);
     this.touch();
     return res;
+  }
+
+  /**
+   * Who staff approved on the site ([{ uid, name, avatar }], sign-up order). Not saved with the tournament: the server
+   * fetches it again with the settings. summary().notJoined lists the ones who have not taken their seat. True if changed.
+   */
+  setApproved(list) {
+    const clean = (Array.isArray(list) ? list : []).slice(0, 500)
+      .map(a => ({ pid: String(a && a.uid != null ? a.uid : ''), name: String((a && a.name) || 'Player').slice(0, 32), avatar: String((a && a.avatar) || '').slice(0, 300) }))
+      .filter(a => /^\d{1,25}$/.test(a.pid));
+    const s = JSON.stringify(clean);
+    if (s === this.approvedS) return false;
+    this.approved = clean; this.approvedS = s;
+    this.touch(); return true;
+  }
+
+  /** Approved but not in the tournament yet (never pressed join): only while they could still join. */
+  notJoined() {
+    if (!this.approved || !(this.status === 'lobby' || (this.status !== 'finished' && this.lateOpen()))) return [];
+    return this.approved.filter(a => !this.players.has(a.pid));
   }
 
   /** Staff removal, or auto-removal of an offline player. Mid-hand: folded now, out at the end of the hand. */
@@ -532,6 +555,7 @@ class Tournament {
         bankHands: this.cfg.bankHands, showdown: this.cfg.showdown, antes: this.cfg.antes, offlineMin: this.cfg.offlineMin,
         levels: this.cfg.levels.map((l, i) => ({ ...this.level(i) })) },
       look: { felt: this.cfg.felt, deck: this.cfg.deck },
+      approved: this.approved ? this.approved.length : null, notJoined: this.notJoined(),
       standings: this.standings,
       startedAt: this.startedAt,
     };
@@ -591,6 +615,9 @@ class Tournament {
       out.bankFrom = tb.usingBank ? tb.bankStart : 0;
       if (viewer && h.toAct >= 0 && h.ps[h.toAct] && h.ps[h.toAct].pid === String(viewer)) out.legal = h.legal(h.toAct);
       if (h.phase === 'done' && tb.result) out.pot = 0;
+      // the viewer's own hand, named (only in their own view: built from their hole cards)
+      const ms = viewer ? h.ps.findIndex(p => p && p.pid === String(viewer)) : -1;
+      if (ms >= 0 && !h.ps[ms].folded) out.mine = describe(h.ps[ms].hole, h.board);
     }
     return out;
   }

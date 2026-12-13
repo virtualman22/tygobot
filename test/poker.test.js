@@ -150,3 +150,19 @@ test('7-card result equals the best of all 21 five-card hands', () => {
     assert.equal(evaluate(c).score, best);
   }
 });
+
+test('describe: what a player holds, before and after the flop', () => {
+  const { describe } = require('../src/poker/cards');
+  assert.equal(describe(parse('Kh Kd')).name, 'Pocket Kings');
+  assert.equal(describe(parse('Ah Kh')).name, 'Ace-King suited');
+  assert.equal(describe(parse('Ks Ah')).name, 'Ace-King');
+  assert.equal(describe(parse('7c 2d')).name, 'Seven-Two');
+  assert.equal(describe(parse('Kh 7d'), parse('Ks 7c 2h')).name, 'Two Pair, Kings and Sevens');
+  assert.equal(describe(parse('Ah 9h'), parse('2h 5h Kh Qc')).name, 'Flush, Ace high');
+  const p = describe(parse('Qs Jd'), parse('Qh 4c 8s 2d 3h'));
+  assert.equal(p.name, 'Pair of Queens'); assert.equal(p.cat, 1); assert.deepEqual(p.best.map(c => c % 13).sort(), [10, 10]);   // the two queens, no kickers
+  assert.equal(describe(parse('Kh 7d'), parse('Ks 7c 2h')).best.length, 4);
+  assert.equal(describe(parse('Ah 9h'), parse('2h 5h Kh Qc')).best.length, 5);
+  assert.deepEqual(describe(parse('Ah 9d'), parse('2h 5c Kh Qc')).best, []);
+  assert.equal(describe(parse('Ah')), null);
+});

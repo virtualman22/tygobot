@@ -64,7 +64,8 @@ async function fetchConfig(eid) {
   if (!bridge.enabled()) return { eid, title: 'Poker tournament' };
   const j = await bridge.api('POST', { action: 'poker_config', eid }, '', 8000);
   if (!j || !j.ok) throw new Error(j && j.error ? j.error : 'The site did not send the tournament settings');
-  return { ...(j.poker || {}), eid, title: j.event?.title || 'Poker tournament' };
+  // approved: the approved sign-ups (missing from an older site version: then the table just does not list them)
+  return { ...(j.poker || {}), eid, title: j.event?.title || 'Poker tournament', approved: Array.isArray(j.approved) ? j.approved : undefined };
 }
 
 /**
@@ -74,6 +75,7 @@ async function fetchConfig(eid) {
  * SYNC, errors are thrown to them.
  */
 const SYNC_MS = 10_000, SYNC_IDLE_MS = 60_000;
+const cfgPrint = cfg => JSON.stringify({ ...cfg, approved: undefined });   // the settings alone: approvals are not a settings change
 async function syncConfig(room, force = false) {
   if (!bridge.enabled() || room.syncing || room.t.status === 'finished') return null;
   const now = Date.now();
@@ -81,7 +83,8 @@ async function syncConfig(room, force = false) {
   room.syncing = true; room.syncAt = now;
   try {
     const cfg = await fetchConfig(room.eid);
-    const fp = JSON.stringify(cfg);
+    if (cfg.approved && room.t.setApproved(cfg.approved)) broadcast(room);   // a new approval: listed, no settings message
+    const fp = cfgPrint(cfg);
     if (fp === room.cfgFp && !force) return null;
     room.cfgFp = fp;
     const r = room.t.applyConfig(cfg);
@@ -102,7 +105,7 @@ async function getRoom(eid) {
     const row = db.prepare('SELECT data, result_sent FROM poker_rooms WHERE eid = ?').get(eid);
     let t, cfgFp = null, syncAt = 0;
     if (row) t = Tournament.fromJSON(JSON.parse(row.data), { onEvent: e => onEvent(eid, e) });   // syncs with the site on the first tick
-    else { const cfg = await fetchConfig(eid); cfgFp = JSON.stringify(cfg); syncAt = Date.now(); t = new Tournament(cfg, { onEvent: e => onEvent(eid, e) }); }
+    else { const cfg = await fetchConfig(eid); cfgFp = cfgPrint(cfg); syncAt = Date.now(); t = new Tournament(cfg, { onEvent: e => onEvent(eid, e) }); if (cfg.approved) t.setApproved(cfg.approved); }
     const room = { eid, t, clients: new Set(), lastRev: -1, savedRev: -1, savedAt: 0, resultSent: row ? !!row.result_sent : false, resultTry: 0,
       cfgFp, syncAt, syncing: false, syncErrAt: 0 };
     rooms.set(eid, room);
@@ -246,7 +249,8 @@ async function onMessage(c, raw) {
         const fresh = new Tournament(cfg, { onEvent: e => onEvent(room.eid, e) });
         fresh.chatSeq = t.chatSeq; fresh.rev = t.rev + 1;
         fresh.sys(`${u.name} reset the tournament: everyone can join again`);
-        room.t = fresh; room.resultSent = false; room.cfgFp = JSON.stringify(cfg); room.syncAt = Date.now();
+        if (cfg.approved) fresh.setApproved(cfg.approved);
+        room.t = fresh; room.resultSent = false; room.cfgFp = cfgPrint(cfg); room.syncAt = Date.now();
         for (const x of room.clients) x.chatId = 0;
         save(room, true);
       } catch (e) { err = 'Could not reset: ' + e.message; }

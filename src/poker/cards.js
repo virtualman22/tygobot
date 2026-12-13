@@ -88,7 +88,26 @@ function evaluate(cards) {
   return { score: pack(0, ks), cat: 0, name: `${RANK_NAME[ks[0]]} High`, best: ks.map(r => byRank[r][0]) };
 }
 
+/**
+ * What a player is holding right now, for their own eyes only: { name, cat, best } where best = the cards that make the
+ * hand (from the flop on). Before the flop: "Pocket Kings" or "Ace-King suited".
+ */
+function describe(hole, board = []) {
+  if (!Array.isArray(hole) || hole.length !== 2) return null;
+  if (board.length >= 3) {
+    const e = evaluate([...hole, ...board]);
+    // the cards that make it, without kickers: pairs / trips / quads keep only the matched ranks; straights, flushes,
+    // full houses use all five; a plain high card has none
+    const n = r => e.best.filter(c => rankOf(c) === r).length;
+    const core = [1, 2, 3, 7].includes(e.cat) ? e.best.filter(c => n(rankOf(c)) >= 2) : e.cat === 0 ? [] : e.best;
+    return { name: e.name, cat: e.cat, best: core };
+  }
+  const [a, b] = hole.map(rankOf).sort((x, y) => y - x);
+  if (a === b) return { name: `Pocket ${PLURAL[a]}`, cat: 1, best: hole.slice() };
+  return { name: `${RANK_NAME[a]}-${RANK_NAME[b]}${suitOf(hole[0]) === suitOf(hole[1]) ? ' suited' : ''}`, cat: 0, best: [] };
+}
+
 /** "As Kh" -> [51, ...] (tests and logs). */
 const parse = s => s.trim().split(/\s+/).map(t => RANKS.indexOf(t[0].toUpperCase()) + 13 * SUITS.indexOf(t[1].toLowerCase()));
 
-module.exports = { deck, evaluate, str, parse, rankOf, suitOf, CATS };
+module.exports = { deck, evaluate, describe, str, parse, rankOf, suitOf, CATS };

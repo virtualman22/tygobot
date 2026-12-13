@@ -191,3 +191,39 @@ test('settings saved on the site apply in the lobby and during play', () => {
   t.finish && (t.status = 'finished');
   assert.deepEqual(t.applyConfig({ ...base, stack: 1 }).changed, []);
 });
+
+test('approved sign-ups who have not joined are listed until they could no longer join', () => {
+  let clock = 0;
+  const t = new Tournament({ stack: 1000, perTable: 6, lateLevel: 1, levels: [{ sb: 10, bb: 20, ante: 0, min: 1 }, { sb: 20, bb: 40, ante: 0, min: 1 }] },
+    { now: () => clock, rand: rng(3) });
+  assert.equal(t.summary().approved, null);                          // older site: nothing listed
+  assert.equal(t.setApproved([{ uid: '11', name: 'A' }, { uid: '12', name: 'B' }, { uid: '13', name: 'C' }, { uid: 'g1', name: 'guest' }]), true);
+  assert.equal(t.setApproved([{ uid: '11', name: 'A' }, { uid: '12', name: 'B' }, { uid: '13', name: 'C' }]), false);   // same list: no change
+  assert.equal(t.summary().approved, 3);
+  t.register('11', { name: 'A' }); t.register('12', { name: 'B' });
+  assert.deepEqual(t.summary().notJoined.map(a => a.pid), ['13']);
+  t.start(); t.tick();
+  assert.deepEqual(t.notJoined().map(a => a.pid), ['13']);           // late registration still open
+  clock += 61_000; t.tick();
+  assert.deepEqual(t.notJoined(), []);                               // late reg closed: nobody can join any more
+  // approvals are not settings
+  assert.deepEqual(t.applyConfig({ ...t.cfg, approved: [{ uid: '99' }] }).changed, []);
+});
+
+test('a player sees the name of their own hand, nobody else does', () => {
+  let clock = 0;
+  const t = new Tournament({ stack: 1000, perTable: 6 }, { now: () => clock, rand: rng(11) });
+  t.register('a', { name: 'A' }); t.register('b', { name: 'B' }); t.register('c', { name: 'C' }); t.start(); t.tick();
+  const tb = t.tables[0], h = tb.hand;
+  for (const pid of ['a', 'b', 'c']) {
+    const v = t.tableView(tb.id, pid), seat = h.ps.findIndex(p => p && p.pid === pid);
+    assert.ok(v.mine && typeof v.mine.name === 'string' && v.mine.name.length > 2, 'own hand named');
+    assert.deepEqual(v.mine, require('../src/poker/cards').describe(h.ps[seat].hole, h.board));
+  }
+  assert.equal(t.tableView(tb.id, null).mine, undefined, 'spectators get nothing');
+  assert.equal(t.tableView(tb.id, 'zz').mine, undefined, 'someone not at the table gets nothing');
+  // whoever acts first folds: no label for them any more
+  const pid = h.ps[h.toAct].pid;
+  assert.equal(t.act(pid, 'fold'), null);
+  assert.equal(t.tableView(tb.id, pid).mine, undefined);
+});
