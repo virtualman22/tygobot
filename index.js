@@ -1,9 +1,10 @@
 require('dotenv').config();
 
-// The website's domain has an IPv4 and an IPv6 address. Hosts without working IPv6 (Railway) then fail some connections with
-// "fetch failed" whenever IPv6 is tried first, so: IPv4 first, and fall back between the two if one doesn't connect.
+// The website's domain has an IPv4 and an IPv6 address. Node 20+ then races them ("happy eyeballs") and gives each address only
+// 250 ms to connect: when the site is slow to accept (Hostinger, far from Railway) the IPv4 try is cut off, the IPv6 try can't work
+// on Railway, and the request fails with "connection timed out (ETIMEDOUT <ipv4>)". So: IPv4 first, no race, normal connect timeout.
 require('dns').setDefaultResultOrder('ipv4first');
-try { require('net').setDefaultAutoSelectFamily(true); } catch { /* older Node */ }
+try { require('net').setDefaultAutoSelectFamily(false); } catch { /* older Node: no race anyway */ }
 
 const fs = require('fs');
 const path = require('path');
