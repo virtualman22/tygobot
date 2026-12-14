@@ -285,7 +285,8 @@ async function add(client, d, by) {
     key = `reward:${Number(res.lastInsertRowid)}`;
   }
   setMeta(key, { tmp: String(d.key), origin: ORIGINS.has(String(d.origin ?? '')) ? String(d.origin ?? '') : '', note: clean(d.note, 200), uid: key.startsWith('reward:') && uid ? uid : null });
-  await logToGuild(client, g, `➕ <@${by}> registered a **${siteLabel(site)} ${kind}** payout for ${name} (${amount}) from the website.`);
+  const who = by ? `<@${by}>` : `**${clean(d.by_name, 60) || 'The website'}**`;   // automatic payouts (e.g. the Christmas calendar) have no staff member behind them
+  await logToGuild(client, g, `➕ ${who} registered a **${siteLabel(site)} ${kind}** payout for ${name} (${amount}) from the website.`);
   return key;
 }
 
