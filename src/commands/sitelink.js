@@ -11,7 +11,47 @@ const data = new SlashCommandBuilder()
   .setDescription('Website link: Guess The Balance + tickets')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .addSubcommand(s => s.setName('status').setDescription('Is the bot connected to the website?'))
-  .addSubcommand(s => s.setName('test').setDescription('Post a test message in the GTB channel and the site-tickets channel'));
+  .addSubcommand(s => s.setName('test').setDescription('Post a test message in the GTB channel and the site-tickets channel'))
+  .addSubcommand(s => s.setName('netcheck').setDescription('Network test: can the bot\'s server open a connection to the website? Shows the bot\'s IP'));
+
+/** Opens a plain TCP connection (no request) and reports how long it took, or why it failed. IPv4 only, like the bot's requests. */
+function tcpTime(host, port = 443, timeoutMs = 10_000) {
+  const net = require('net');
+  return new Promise(resolve => {
+    const t0 = Date.now();
+    const sock = net.connect({ host, port, family: 4 });
+    const done = r => { sock.destroy(); resolve(r); };
+    sock.setTimeout(timeoutMs, () => done({ ok: false, why: `no answer in ${timeoutMs / 1000}s` }));
+    sock.once('connect', () => done({ ok: true, ms: Date.now() - t0, ip: sock.remoteAddress }));
+    sock.once('error', e => done({ ok: false, why: e.code || e.message }));
+  });
+}
+const fmtTcp = r => (r.ok ? `✅ ${r.ms} ms` : `❌ ${r.why}`);
+
+async function netcheck(interaction) {
+  await interaction.deferReply({ flags: 64 });
+  const host = (() => { try { return new URL(bridge.SITE).hostname; } catch { return ''; } })();
+  if (!host) return interaction.editReply('⚪ SITE_URL is not set.');
+  const [ip, site1, site2, site3, discord, google] = await Promise.all([
+    fetch('https://api.ipify.org', { signal: AbortSignal.timeout(6000) }).then(r => r.text()).then(t => (/^[\d.:a-f]+$/i.test(t.trim()) ? t.trim() : '?')).catch(() => '?'),
+    tcpTime(host), new Promise(r => setTimeout(r, 300)).then(() => tcpTime(host)), new Promise(r => setTimeout(r, 600)).then(() => tcpTime(host)),
+    tcpTime('discord.com'), tcpTime('www.google.com'),
+  ]);
+  const siteOk = [site1, site2, site3].filter(r => r.ok).length;
+  const othersOk = discord.ok && google.ok;
+  const verdict = siteOk === 3 ? '🟢 The bot\'s server can connect to the website. If requests still fail, the site is slow to answer (see Connection in `/sitelink status`).'
+    : !othersOk ? '🟠 The bot\'s server can\'t reach other websites either: a problem on Railway\'s side, not the website.'
+    : `🔴 The website **does not accept connections from the bot's server** (${siteOk}/3 got through) while other websites work. `
+      + `The website's host (Hostinger) is blocking or dropping this IP: allow **${ip}** in Hostinger's firewall / IP manager, or send this to Hostinger support.`;
+  return interaction.editReply({ embeds: [new EmbedBuilder().setColor(siteOk === 3 ? '#2ECC71' : '#E74C3C').setTitle('🌐 Website link: network check')
+    .addFields(
+      { name: 'Bot\'s outgoing IP (Railway)', value: `\`${ip}\``, inline: true },
+      { name: `Connect to ${host}${site1.ip ? ` (${site1.ip})` : ''}`, value: [site1, site2, site3].map(fmtTcp).join(' · '), inline: false },
+      { name: 'Connect to discord.com', value: fmtTcp(discord), inline: true },
+      { name: 'Connect to google.com', value: fmtTcp(google), inline: true },
+      { name: 'What this means', value: verdict },
+    ).setTimestamp()] });
+}
 
 async function execute(interaction) {
   const sub = interaction.options.getSubcommand();
@@ -30,9 +70,12 @@ async function execute(interaction) {
         { name: 'Handled / dropped', value: `${st.handled} / ${st.dropped}`, inline: true },
         { name: 'Tickets mirrored', value: String(open), inline: true },
         { name: 'Discord tickets on the site', value: process.env.ENABLE_PRIVILEGED_INTENTS === 'true' ? '✅ messages in ticket channels are mirrored both ways' : '⚠️ opening/closing is mirrored, but I can\'t read the messages: set ENABLE_PRIVILEGED_INTENTS=true (and enable Message Content Intent in the Developer Portal)', inline: false },
-        { name: 'Payout records on site', value: sync.error ? `🔴 ${sync.error}` : sync.last ? `✅ ${sync.total} records, last sync ${ago(sync.last)}` : '🟡 first sync pending', inline: false },
+        { name: 'Payout records on site', value: sync.error ? `🔴 ${sync.error}`
+          : st.lastError ? `🟡 ${sync.total} records, nothing new to send (anything new would fail too while the link is down)`
+          : sync.last ? `✅ ${sync.total} records, last sync ${ago(sync.last)}` : '🟡 first sync pending', inline: false },
       )] }));
   }
+  if (sub === 'netcheck') return netcheck(interaction);
   if (sub === 'test') {
     const out = [];
     for (const [label, id] of [['GTB channel', bridge.gtbChannelId()], ['Site tickets channel', bridge.ticketChannelId()]]) {
