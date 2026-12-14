@@ -62,7 +62,7 @@ function originOk(origin) {
 // ───────────── rooms ─────────────
 async function fetchConfig(eid) {
   if (!bridge.enabled()) return { eid, title: 'Poker tournament' };
-  const j = await bridge.api('POST', { action: 'poker_config', eid }, '', 8000);
+  const j = await bridge.api('POST', { action: 'poker_config', eid }, '', 20_000);
   if (!j || !j.ok) throw new Error(j && j.error ? j.error : 'The site did not send the tournament settings');
   // approved: the approved sign-ups (missing from an older site version: then the table just does not list them)
   return { ...(j.poker || {}), eid, title: j.event?.title || 'Poker tournament', approved: Array.isArray(j.approved) ? j.approved : undefined };

@@ -445,7 +445,7 @@ const modals = {
     await interaction.deferReply(eph());
     const st = require('../siteTickets');
     if (st.siteLoginRequired()) {                                    // claims are for website members: checked here with time to spare
-      const acc = await st.lookup(userId, 10_000);
+      const acc = await st.lookup(userId, 20_000);
       if (acc.found === null) {
         return interaction.editReply({ content: `⚠️ I couldn't check the website account (${acc.why}). Nothing was sent. Please try again in a minute.` });
       }

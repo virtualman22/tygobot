@@ -50,7 +50,9 @@ function netReason(e) {
   return `could not connect to the website: ${known[code] || c?.message || e?.message || 'unknown error'}${code ? ` (${code}${addr ? ` ${addr}` : ''})` : ''}`;
 }
 
-async function api(method, body, query = '', timeoutMs = 10_000) {
+// 30 s by default: the website (shared hosting) sometimes takes several seconds per request, and over 10 s from Railway at busy moments.
+// Polls never overlap (see `running`), and the Discord buttons that need a quick answer pass their own shorter limit.
+async function api(method, body, query = '', timeoutMs = 30_000) {
   let res;
   try {
     res = await fetch(`${SITE}/api_bridge.php${query}`, {
