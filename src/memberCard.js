@@ -22,12 +22,18 @@ let lastError = '';
 async function fetchCard(who, viewerId) {
   lastError = '';
   if (!bridge().enabled()) { lastError = 'the website link is off'; return null; }
-  try {
-    const j = await bridge().api('POST', { action: 'member_card', ...who, viewer_id: viewerId ? String(viewerId) : '' }, '', 25_000);
-    if (j && j.ok) return j;
-    lastError = `the website answered: ${String(j?.error || 'unknown error').slice(0, 200)}`;
-  } catch (e) {
-    lastError = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'the website took too long to answer' : String(e?.message || e).slice(0, 200);
+  for (let attempt = 1; attempt <= 3; attempt++) {               // read-only: a failed connection is tried again
+    try {
+      const j = await bridge().api('POST', { action: 'member_card', ...who, viewer_id: viewerId ? String(viewerId) : '' }, '', 25_000);
+      if (j && j.ok) return j;
+      lastError = `the website answered: ${String(j?.error || 'unknown error').slice(0, 200)}`;
+      break;
+    } catch (e) {
+      lastError = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'the website took too long to answer' : String(e?.message || e).slice(0, 200);
+      if (!e?.network || attempt === 3) break;
+      console.warn(`[member card] try ${attempt}: ${lastError}, retrying`);
+      await new Promise(r => setTimeout(r, 700));
+    }
   }
   console.warn('[member card]', lastError);
   return null;

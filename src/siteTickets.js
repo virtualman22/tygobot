@@ -25,24 +25,32 @@ const profiles = new Map();
  * Looks a member up on the website. Never slows a form by more than 1.5 s.
  * found: true (has logged in on the site), false (never has), null (couldn't ask: link off, site down or too slow).
  */
-/** found: true / false (no website account) / null (couldn't ask the site; `why` says what went wrong). */
+/**
+ * found: true / false (no website account) / null (couldn't ask the site; `why` says what went wrong,
+ * `transient` = slow or couldn't connect, worth trying again; otherwise the site answered with an error).
+ * Read-only, so a failed connection is retried while there is time left.
+ */
 async function lookup(userId, timeoutMs = 1500) {
   if (!enabled() || !userId) return { found: null, p: null, why: 'the website link is off' };
   const hit = profiles.get(userId);
   if (hit && Date.now() - hit.at < 60_000) return { found: true, p: hit.p };
-  try {
-    const j = await bridge().api('POST', { action: 'profile', discord_id: String(userId) }, '', timeoutMs);
-    if (!j.ok) { const why = `the website answered: ${String(j.error || 'unknown error').slice(0, 200)}`; console.warn('[claim account check]', why); return { found: null, p: null, why }; }
-    if (!j.found) return { found: false, p: null };     // not cached: someone who logs in on the site now can retry right away
-    const p = { stake_username: j.stake_username || '', kick_username: j.kick_username || '', eth_address: j.eth_address || '' };
-    profiles.set(userId, { at: Date.now(), p });
-    if (profiles.size > 500) profiles.delete(profiles.keys().next().value);
-    return { found: true, p };
-  } catch (e) {
-    const slow = e?.name === 'TimeoutError' || e?.name === 'AbortError';
-    const why = slow ? 'the website took too long to answer' : String(e?.message || e).slice(0, 200);
-    console.warn('[claim account check]', why);
-    return { found: null, p: null, why, slow };
+  const end = Date.now() + timeoutMs;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const j = await bridge().api('POST', { action: 'profile', discord_id: String(userId) }, '', Math.max(300, end - Date.now()));
+      if (!j.ok) { const why = `the website answered: ${String(j.error || 'unknown error').slice(0, 200)}`; console.warn('[claim account check]', why); return { found: null, p: null, why }; }
+      if (!j.found) return { found: false, p: null };     // not cached: someone who logs in on the site now can retry right away
+      const p = { stake_username: j.stake_username || '', kick_username: j.kick_username || '', eth_address: j.eth_address || '' };
+      profiles.set(userId, { at: Date.now(), p });
+      if (profiles.size > 500) profiles.delete(profiles.keys().next().value);
+      return { found: true, p };
+    } catch (e) {
+      const slow = e?.name === 'TimeoutError' || e?.name === 'AbortError';
+      const why = slow ? 'the website took too long to answer' : String(e?.message || e).slice(0, 200);
+      if (e?.network && end - Date.now() > 900) { console.warn(`[claim account check] try ${attempt}: ${why}, retrying`); await new Promise(r => setTimeout(r, 400)); continue; }
+      console.warn('[claim account check]', why);
+      return { found: null, p: null, why, transient: slow || Boolean(e?.network) };
+    }
   }
 }
 

@@ -1,5 +1,10 @@
 require('dotenv').config();
 
+// The website's domain has an IPv4 and an IPv6 address. Hosts without working IPv6 (Railway) then fail some connections with
+// "fetch failed" whenever IPv6 is tried first, so: IPv4 first, and fall back between the two if one doesn't connect.
+require('dns').setDefaultResultOrder('ipv4first');
+try { require('net').setDefaultAutoSelectFamily(true); } catch { /* older Node */ }
+
 const fs = require('fs');
 const path = require('path');
 const { Client, Collection, GatewayIntentBits, Partials } = require('discord.js');

@@ -39,13 +39,30 @@ const noPing = { parse: [] };
 const medals = ['🥇', '🥈', '🥉'];
 
 // ───────────── talking to the site ─────────────
+/** Plain reason for a failed connection: Node only says "fetch failed", the real cause (refused, reset, DNS, certificate...) is in e.cause. */
+function netReason(e) {
+  const c = e?.cause;
+  const code = c?.code || c?.errors?.[0]?.code || '';
+  const known = { ECONNREFUSED: 'connection refused', ECONNRESET: 'connection reset by the server', ETIMEDOUT: 'connection timed out', UND_ERR_CONNECT_TIMEOUT: 'connection timed out',
+    ENOTFOUND: 'domain not found (DNS)', EAI_AGAIN: 'DNS lookup failed', ENETUNREACH: 'network unreachable', EHOSTUNREACH: 'host unreachable', UND_ERR_SOCKET: 'connection closed by the server',
+    CERT_HAS_EXPIRED: 'the SSL certificate has expired', UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'SSL certificate problem', ERR_TLS_CERT_ALTNAME_INVALID: 'SSL certificate does not match the domain' };
+  const addr = c?.address || c?.errors?.[0]?.address || '';
+  return `could not connect to the website: ${known[code] || c?.message || e?.message || 'unknown error'}${code ? ` (${code}${addr ? ` ${addr}` : ''})` : ''}`;
+}
+
 async function api(method, body, query = '', timeoutMs = 10_000) {
-  const res = await fetch(`${SITE}/api_bridge.php${query}`, {
-    method,
-    headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  let res;
+  try {
+    res = await fetch(`${SITE}/api_bridge.php${query}`, {
+      method,
+      headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e;
+    const err = new Error(netReason(e)); err.network = true; err.code = e?.cause?.code || e?.cause?.errors?.[0]?.code || ''; throw err;
+  }
   const j = await res.json().catch(() => null);
   if (!j) throw new Error(`the site answered HTTP ${res.status} (not JSON). Check SITE_URL.`);
   return j;

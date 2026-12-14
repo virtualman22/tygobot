@@ -334,9 +334,9 @@ const buttons = {
       const st = require('../siteTickets');
       const owner = info ? info.userId : interaction.user.id;
       // Stake username + wallet linked on the website, to fill the form in. Discord only gives 3 s to open the form, so this is a quick try:
-      // if the site is slow the form opens empty and the website account is checked again (with more time) when it is sent.
+      // if the site is slow or the connection fails, the form opens empty and the website account is checked again (with more time) when it is sent.
       const acc = await st.lookup(owner, 2000);
-      if (st.siteLoginRequired() && acc.found === null && !acc.slow) {        // the site answered but refused: say why now, not after the form
+      if (st.siteLoginRequired() && acc.found === null && !acc.transient) {   // the site answered but refused: say why now, not after the form
         return interaction.reply(eph({ content: `⚠️ I couldn't check the website account (${acc.why}). Please try again in a minute, or tell a mod.` }));
       }
       if (st.siteLoginRequired() && acc.found === false) {
