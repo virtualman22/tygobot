@@ -333,10 +333,14 @@ const buttons = {
       }
       const st = require('../siteTickets');
       const owner = info ? info.userId : interaction.user.id;
-      const acc = await st.lookup(owner);                                                   // Stake username + wallet linked on the website
-      if (st.siteLoginRequired() && acc.found !== true) {
+      // Stake username + wallet linked on the website, to fill the form in. Discord only gives 3 s to open the form, so this is a quick try:
+      // if the site is slow the form opens empty and the website account is checked again (with more time) when it is sent.
+      const acc = await st.lookup(owner, 2000);
+      if (st.siteLoginRequired() && acc.found === null && !acc.slow) {        // the site answered but refused: say why now, not after the form
+        return interaction.reply(eph({ content: `⚠️ I couldn't check the website account (${acc.why}). Please try again in a minute, or tell a mod.` }));
+      }
+      if (st.siteLoginRequired() && acc.found === false) {
         const login = `${require('../bridge').SITE}/login.php`;
-        if (acc.found === null) return interaction.reply(eph({ content: '⚠️ I couldn\'t reach the website to check the account. Please try again in a minute.' }));
         return interaction.reply(eph({ content: owner === interaction.user.id
           ? `🔒 Claims are only open to members who have logged in on the website.\nLog in with Discord here: ${login}\nThen press the button again.`
           : `🔒 <@${owner}> hasn't logged in on the website yet (${login}). They need to do that before a claim can be filled in.`, allowedMentions: { parse: [] } }));
@@ -438,6 +442,25 @@ const modals = {
         + 'Staff are handling it — a new one can be submitted once it is paid or removed. To change the details, ask staff to edit it.' }));
     }
 
+    await interaction.deferReply(eph());
+    const st = require('../siteTickets');
+    if (st.siteLoginRequired()) {                                    // claims are for website members: checked here with time to spare
+      const acc = await st.lookup(userId, 10_000);
+      if (acc.found === null) {
+        return interaction.editReply({ content: `⚠️ I couldn't check the website account (${acc.why}). Nothing was sent. Please try again in a minute.` });
+      }
+      if (acc.found === false) {
+        const login = `${require('../bridge').SITE}/login.php`;
+        return interaction.editReply({ content: userId === interaction.user.id
+          ? `🔒 Claims are only open to members who have logged in on the website.\nLog in with Discord here: ${login}\nThen send the claim again.`
+          : `🔒 <@${userId}> hasn't logged in on the website yet (${login}). They need to do that before a claim can be sent.`, allowedMentions: { parse: [] } });
+      }
+      if (db.prepare("SELECT id FROM claims WHERE guild_id = ? AND user_id = ? AND category = ? AND COALESCE(site, 'stake') = ? AND paid = 0 AND disqualified = 0 LIMIT 1")
+        .get(interaction.guildId, userId, cat, site)) {                // a second submit landed while we were asking the site
+        return interaction.editReply({ content: `❌ ${userId === interaction.user.id ? 'You already have' : 'This member already has'} an active **${siteLabel(site)} ${c.label}** submission that hasn't been paid yet.` });
+      }
+    }
+
     const draft = { ...f, guild_id: interaction.guildId, channel_id: interaction.channelId, user_id: userId, category: cat, site, card_channel_id: destId, paid: 0, screenshot: null };
     const res = db.prepare(`INSERT INTO rewards (guild_id, label, username, reward, notes, status, created_by, created_at, updated_at, site)
                             VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?)`)
@@ -449,7 +472,6 @@ const modals = {
       .run(interaction.guildId, interaction.channelId, userId, cat, site, f.what, f.amount, f.address, f.stake_user, draft.reward_id, destId);
     const newClaimId = Number(claimRes.lastInsertRowid);
 
-    await interaction.deferReply(eph());
     try {
       const dest = await interaction.client.channels.fetch(destId);
       const msg = await dest.send({ embeds: [claimEmbed(draft)], components: [claimRow(false)] });

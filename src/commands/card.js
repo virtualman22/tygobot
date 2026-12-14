@@ -20,7 +20,7 @@ async function execute(interaction) {
 
   await interaction.deferReply(eph());
   const c = await mc.fetchCard(member ? { discord_id: member.id } : { query: name }, interaction.user.id);
-  if (!c) return interaction.editReply({ content: '⚠️ I couldn\'t reach the website. Try again in a minute (`/sitelink status`).' });
+  if (!c) return interaction.editReply({ content: `⚠️ Couldn't load the card: ${mc.cardError()}. Try again in a minute (\`/sitelink status\`).`, allowedMentions: { parse: [] } });
   if (!c.found) {
     return interaction.editReply(member
       ? { embeds: [mc.notLinkedEmbed(member.id, false)], allowedMentions: { parse: [] } }
@@ -40,7 +40,7 @@ const buttons = {
     if (!staff && !ownTicket) return interaction.reply(eph({ content: '❌ Only the member or staff can refresh this card.' }));
     await interaction.deferUpdate();
     const c = await mc.fetchCard({ discord_id: userId }, staff && interaction.message.flags?.has?.(64) ? interaction.user.id : '');
-    if (!c || !c.found) return interaction.followUp(eph({ content: '⚠️ I couldn\'t refresh the card right now.' }));
+    if (!c || !c.found) return interaction.followUp(eph({ content: `⚠️ I couldn't refresh the card right now${c ? '' : ` (${mc.cardError()})`}.`, allowedMentions: { parse: [] } }));
     const user = await interaction.client.users.fetch(userId).catch(() => null);
     return interaction.editReply({ embeds: [mc.cardEmbed(c, user, { staff: Boolean(c.staff) })], components: [mc.refreshRow(userId)] });
   },

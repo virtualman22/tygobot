@@ -18,16 +18,26 @@ const clip = (s, n) => (String(s ?? '').length > n ? String(s).slice(0, n - 1) +
 const safe = s => escapeMarkdown(clip(String(s ?? ''), 80));   // names show exactly as written, never as markdown
 
 /** Asks the site for a card. who = { discord_id } or { query }. Returns the card, { found: false }, or null when the site can't be reached. */
+let lastError = '';
 async function fetchCard(who, viewerId) {
-  if (!bridge().enabled()) return null;
+  lastError = '';
+  if (!bridge().enabled()) { lastError = 'the website link is off'; return null; }
   try {
-    const j = await bridge().api('POST', { action: 'member_card', ...who, viewer_id: viewerId ? String(viewerId) : '' }, '', 20_000);
-    return j && j.ok ? j : null;
-  } catch { return null; }
+    const j = await bridge().api('POST', { action: 'member_card', ...who, viewer_id: viewerId ? String(viewerId) : '' }, '', 25_000);
+    if (j && j.ok) return j;
+    lastError = `the website answered: ${String(j?.error || 'unknown error').slice(0, 200)}`;
+  } catch (e) {
+    lastError = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'the website took too long to answer' : String(e?.message || e).slice(0, 200);
+  }
+  console.warn('[member card]', lastError);
+  return null;
 }
+/** Why the last fetchCard() returned null, in plain words (for the staff reply). */
+const cardError = () => lastError || 'unknown error';
 
 function leaderboardLine(c) {
   if (c.lb_state === 'unlinked') return 'No Stake account linked';
+  if (c.lb_state === 'loading') return 'Loading from Stake, press **Refresh card** in a minute';
   if (c.lb_state !== 'ok') return 'Could not reach Stake right now';
   if (!c.lb) return `Not on the board yet${c.season ? ` (${safe(c.season)})` : ''}`;
   return `**${money(c.lb.weighted)}** weighted · rank **#${c.lb.rank}**\n${money(c.lb.wagered)} wagered${c.season ? ` · ${safe(c.season)}` : ''}${c.season_live ? '' : ' (ended)'}`;
@@ -54,7 +64,7 @@ function cardEmbed(c, user, { staff = false } = {}) {
     e.addFields(
       { name: '🛡️ Staff only', value: [
         `**Status:** ${status}`,
-        `**All-time wagered:** ${c.stake ? (s.all ? `${money(s.all.wagered)} (${money(s.all.weighted)} weighted)` : 'nothing found') : '—'}`,
+        `**All-time wagered:** ${c.stake ? (s.all ? `${money(s.all.wagered)} (${money(s.all.weighted)} weighted)` : s.all_state === 'loading' ? 'loading from Stake, press Refresh card in a minute' : 'nothing found') : '—'}`,
         `**Payout wallet:** ${s.wallet ? 'linked' : 'none'}`,
         `**Last seen on the site:** ${rel(s.last_seen)} · **Discord ID:** \`${c.discord_id}\``,
       ].join('\n') },
@@ -82,4 +92,4 @@ async function postToTicket(channel, userId, client) {
   } catch (e) { console.warn('[member card] could not post:', e.message); }
 }
 
-module.exports = { fetchCard, cardEmbed, notLinkedEmbed, refreshRow, postToTicket };
+module.exports = { fetchCard, cardError, cardEmbed, notLinkedEmbed, refreshRow, postToTicket };
