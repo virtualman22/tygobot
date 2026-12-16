@@ -62,6 +62,9 @@ async function execute(interaction) {
     return interaction.reply(eph({ embeds: [new EmbedBuilder().setColor(bridge.enabled() ? (st.lastError ? '#E74C3C' : '#2ECC71') : '#95A5A6').setTitle('🔗 Website link')
       .addFields(
         { name: 'Connection', value: !bridge.enabled() ? '⚪ Off. Set `SITE_URL` and `BRIDGE_SECRET` on Railway.' : st.lastError ? `🔴 Error: ${st.lastError}` : st.lastOk ? `🟢 Connected, last check ${ago(st.lastOk)}` : '🟡 Starting…' },
+        { name: 'Checking the site', value: !bridge.enabled() ? '-' : (st.fails ? `⏳ site unreachable ${st.fails}× in a row, slowing down: next try in ${Math.max(0, Math.round((st.nextAt - Date.now()) / 1000))}s`
+            : `${Date.now() < st.busyUntil ? `every ${bridge.POLL_MS / 1000}s (busy)` : `every ${bridge.IDLE_MS / 1000}s (quiet)`}`)
+            + `\nWoken by the site: ${st.wakes ? `${st.wakes}× since start, last ${ago(st.lastWake)}` : 'not yet (normal right after a restart; if it stays at 0 while things happen on the site, the site can\'t reach the bot and events come in on the slow check)'}`, inline: false },
         { name: 'Site', value: bridge.SITE || '*SITE_URL not set*', inline: true },
         { name: 'GTB channel', value: ch(bridge.gtbChannelId()), inline: true },
         { name: 'Site tickets channel', value: ch(bridge.ticketChannelId()), inline: true },

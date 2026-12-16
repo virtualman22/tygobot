@@ -1,9 +1,14 @@
 /**
  * bridge.js — links the website to this bot.
  *
- * The website writes events (api_bridge.php). This file polls them every few seconds with the shared secret, posts them to
- * Discord, and only then tells the site "done" (ack). If the bot is offline or redeploys nothing is lost or posted twice:
- * the site remembers how far the bot got.
+ * The website writes events (api_bridge.php). This file fetches them with the shared secret, posts them to Discord, and only
+ * then tells the site "done" (ack). If the bot is offline or redeploys nothing is lost or posted twice: the site remembers
+ * how far the bot got.
+ *
+ * How often: the site pings POST /bridge/wake (poker/server.js) the moment it writes an event, so the bot fetches right away.
+ * Polling is only the safety net: every BRIDGE_POLL_MS (4 s) for a while after something happened, every BRIDGE_IDLE_MS
+ * (30 s) when it's quiet, and slower and slower (up to 5 min) while the site can't be reached. Hostinger's firewall blocked
+ * the bot's IP twice when it polled every 4 s around the clock (~21,600 requests a day).
  *
  *   Guess The Balance (site)  ->  every guess, guessing opened/closed, final result + ranking  ->  GTB channel
  *   Site tickets              ->  one thread per ticket (staff-only channel), full chat mirrored, buttons to reply/claim/close
@@ -12,7 +17,7 @@
  *   Lossback form             <-  schedule, open / closed by hand, new list (Ticket desk > Lossbacks); the bot reports what it runs back
  *
  * Needs (Railway variables):  SITE_URL, BRIDGE_SECRET   (same secret as 'bridge_secret' in the site's config.local.php)
- * Optional:                   BRIDGE_POLL_MS (4000), GTB_GUESS_MODE=hidden|close|live (hidden), GTB_CHANNEL_ID, SITE_TICKETS_CHANNEL_ID, ALT_CHANNEL_ID
+ * Optional:                   BRIDGE_POLL_MS (4000), BRIDGE_IDLE_MS (30000), GTB_GUESS_MODE=hidden|close|live (hidden), GTB_CHANNEL_ID, SITE_TICKETS_CHANNEL_ID, ALT_CHANNEL_ID
  * Channels are normally set in Discord with  /setup set gtb_channel:#...  site_tickets_channel:#...  alt_channel:#...
  */
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
@@ -20,13 +25,16 @@ const { db, getSettings } = require('./db');
 
 const SITE = (process.env.SITE_URL || '').replace(/\/+$/, '').replace(/^(?!https?:\/\/)(?=.)/, 'https://');
 const SECRET = process.env.BRIDGE_SECRET || '';
-const POLL_MS = Math.max(2000, Number(process.env.BRIDGE_POLL_MS) || 4000);
+const POLL_MS = Math.max(2000, Number(process.env.BRIDGE_POLL_MS) || 4000);           // while busy
+const IDLE_MS = Math.max(POLL_MS, Number(process.env.BRIDGE_IDLE_MS) || 30_000);     // when quiet
+const BUSY_FOR = Math.max(POLL_MS, Number(process.env.BRIDGE_BUSY_MS) || 120_000);  // stay fast this long after an event or a wake
+const BACKOFF_MAX = 5 * 60_000;                                                       // slowest retry while the site is unreachable
 // hidden (default) = guesses are never posted, only the results when the hunt finishes; close = the full list when guessing closes; live = each guess as it comes in
 const GUESS_MODE = ['close', 'live'].includes(process.env.GTB_GUESS_MODE) ? process.env.GTB_GUESS_MODE : 'hidden';
 const MAX_TRIES = 5;
 
 const enabled = () => Boolean(SITE && SECRET);
-const state = { started: false, lastOk: 0, lastError: null, lastErrorAt: 0, handled: 0, dropped: 0, head: 0 };
+const state = { started: false, lastOk: 0, lastError: null, lastErrorAt: 0, handled: 0, dropped: 0, head: 0, busyUntil: 0, fails: 0, wakes: 0, lastWake: 0, nextAt: 0 };
 const tries = new Map();
 let running = false;
 let timer = null;
@@ -339,6 +347,27 @@ function kickSync(n = 0) {
   sync.syncOnce(clientRef, api).catch(() => {});
 }
 
+/** When to check next: fast while busy, slow when quiet, backing off while the site keeps failing. */
+function nextDelay() {
+  if (state.fails) return Math.min(BACKOFF_MAX, IDLE_MS * 2 ** (state.fails - 1));
+  return Date.now() < state.busyUntil ? POLL_MS : IDLE_MS;
+}
+function schedule(ms) {
+  clearTimeout(timer);
+  state.nextAt = Date.now() + ms;
+  timer = setTimeout(async () => { await tick(); schedule(nextDelay()); }, ms);
+}
+let again = false;                      // a wake arrived during a fetch: fetch once more right after
+/** The site wrote something (POST /bridge/wake): fetch now and stay fast for a while. Many wakes at once = one fetch. */
+function wake() {
+  if (!timer) return false;
+  state.wakes++; state.lastWake = Date.now(); state.busyUntil = Date.now() + BUSY_FOR;
+  if (running) { again = true; return true; }
+  if (state.fails && Date.now() - state.lastErrorAt < 5000) return true;   // just failed: let the backoff breathe
+  schedule(150);                       // tiny delay: a burst of wakes collapses into one fetch
+  return true;
+}
+
 async function tick() {
   if (running) return;
   running = true;
@@ -358,12 +387,18 @@ async function tick() {
       }
     }
     if (ackTo) await api('POST', { action: 'ack', consumer: 'bot', seq: ackTo });
+    if (j.events.length) state.busyUntil = Date.now() + BUSY_FOR;
+    if (j.events.length >= 50) again = true;                     // more waiting: fetch the next page straight away
     if (cmdTouched) { cmdTouched = false; kickSync(); }
-    state.lastOk = Date.now(); state.lastError = null;
+    state.lastOk = Date.now(); state.lastError = null; state.fails = 0;
   } catch (e) {
-    state.lastError = e.message; state.lastErrorAt = Date.now();
+    state.lastError = e.message; state.lastErrorAt = Date.now(); state.fails++;
     warn('poll failed: ' + e.message);
-  } finally { running = false; }
+  } finally {
+    running = false;
+    if (again && !state.fails) { again = false; setImmediate(() => schedule(0)); }
+    again = false;
+  }
 }
 
 function start(client) {
@@ -371,11 +406,11 @@ function start(client) {
   if (!enabled()) { console.log('[site bridge] off (set SITE_URL and BRIDGE_SECRET to link the website)'); return; }
   if (timer) return;
   state.started = true;
-  console.log(`[site bridge] on: polling ${SITE} every ${POLL_MS / 1000}s, guesses posted ${GUESS_MODE === 'live' ? 'live' : GUESS_MODE === 'close' ? 'when guessing closes' : 'never (results only)'}`);
-  tick();
-  timer = setInterval(tick, POLL_MS);
+  console.log(`[site bridge] on: ${SITE}, woken by the site, polling every ${POLL_MS / 1000}s when busy / ${IDLE_MS / 1000}s when quiet, guesses posted ${GUESS_MODE === 'live' ? 'live' : GUESS_MODE === 'close' ? 'when guessing closes' : 'never (results only)'}`);
+  state.busyUntil = Date.now() + BUSY_FOR;
+  schedule(0);
   require('./siteSync').start(client, api);     // claim forms, rewards tracker and lossbacks -> website (old ones too)
   require('./transcripts').start(client);       // full history of every Discord ticket channel -> website (Ticket desk > Transcripts)
 }
 
-module.exports = { start, tick, api, enabled, state, cardEmbed, handle, SITE, gtbChannelId, ticketChannelId, altChannelId, _setClient: c => { clientRef = c; } };
+module.exports = { start, tick, wake, api, enabled, state, POLL_MS, IDLE_MS, cardEmbed, handle, SITE, gtbChannelId, ticketChannelId, altChannelId, _setClient: c => { clientRef = c; } };

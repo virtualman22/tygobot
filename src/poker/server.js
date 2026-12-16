@@ -9,6 +9,8 @@
  *             while someone has the table open (every minute otherwise) and when staff press RELOAD SETTINGS;
  *             a change saved on the site is applied in place, before or during play (see Tournament.applyConfig)
  *   Results:  final standings go back to the site (poker_result) and are retried until the site says ok
+ *   Wake:     POST /bridge/wake with "Authorization: Bearer <bridge secret>": the site calls it when it writes an event, so
+ *             the bot fetches at once instead of polling the site every few seconds (bridge.js)
  *   Restarts: every room is saved to SQLite (poker_rooms) a couple of times a second at most; see tournament.js fromJSON
  */
 const http = require('http');
@@ -269,8 +271,16 @@ function start() {
   if (!SECRET) { console.log('[poker] BRIDGE_SECRET missing: poker room server is off'); return; }
   started = true;
 
+  const wakeKey = crypto.createHash('sha256').update('Bearer ' + SECRET).digest();
   const server = http.createServer((req, res) => {
     if (req.url === '/' || req.url === '/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
+    if (req.method === 'POST' && (req.url || '').split('?')[0] === '/bridge/wake') {
+      req.resume();                                    // no body needed
+      const got = crypto.createHash('sha256').update(String(req.headers.authorization || '')).digest();
+      if (!crypto.timingSafeEqual(got, wakeKey)) { res.writeHead(403); res.end(); return; }
+      bridge.wake();
+      res.writeHead(204); res.end(); return;
+    }
     res.writeHead(404); res.end();
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MSG });
