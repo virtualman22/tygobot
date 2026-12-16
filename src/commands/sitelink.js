@@ -27,26 +27,28 @@ function tcpTime(host, port = 443, timeoutMs = 10_000) {
   });
 }
 const fmtTcp = r => (r.ok ? `✅ ${r.ms} ms` : `❌ ${r.why}`);
+/** "2026-12-16 20:57:03.412 UTC": exact enough for Hostinger to find the attempt in their firewall logs. */
+const utc = ms => new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
 /** Step 2: the secure (TLS) handshake on its own. A firewall that lets the connection open and then cuts it shows up here. */
 function tlsTime(host, timeoutMs = 10_000) {
   const tls = require('tls');
   return new Promise(resolve => {
-    const t0 = Date.now();
+    const t0 = Date.now(), at = utc(t0);
     const sock = tls.connect({ host, port: 443, servername: host, family: 4 });
     const done = r => { sock.destroy(); resolve(r); };
-    sock.setTimeout(timeoutMs, () => done({ ok: false, why: `no answer in ${timeoutMs / 1000}s` }));
-    sock.once('secureConnect', () => done({ ok: true, ms: Date.now() - t0 }));
-    sock.once('error', e => done({ ok: false, why: e.code || e.message }));
+    sock.setTimeout(timeoutMs, () => done({ ok: false, why: `no answer in ${timeoutMs / 1000}s`, at }));
+    sock.once('secureConnect', () => done({ ok: true, ms: Date.now() - t0, at }));
+    sock.once('error', e => done({ ok: false, why: e.code || e.message, at, ms: Date.now() - t0 }));
   });
 }
 /** Step 3: a real request to the bridge, without the secret (the site should answer 401 at once). */
 async function httpTime(timeoutMs = 20_000) {
-  const t0 = Date.now();
+  const t0 = Date.now(), at = utc(t0);
   try {
     const r = await fetch(`${bridge.SITE}/api_bridge.php?action=ping`, { signal: AbortSignal.timeout(timeoutMs) });
     await r.text().catch(() => '');
-    return { ok: r.status === 401 || r.ok, ms: Date.now() - t0, why: `HTTP ${r.status}`, status: r.status };
-  } catch (e) { return { ok: false, why: e?.cause?.code || (e?.name === 'TimeoutError' ? `no answer in ${timeoutMs / 1000}s` : e?.message || 'failed') }; }
+    return { ok: r.status === 401 || r.ok, ms: Date.now() - t0, why: `HTTP ${r.status}`, status: r.status, at };
+  } catch (e) { return { ok: false, at, ms: Date.now() - t0, why: e?.cause?.code || (e?.name === 'TimeoutError' ? `no answer in ${timeoutMs / 1000}s` : e?.message || 'failed') }; }
 }
 const fmtHttp = r => (r.ok ? `✅ answered in ${r.ms} ms (${r.why}, as expected)` : `❌ ${r.why}`);
 
@@ -79,6 +81,13 @@ async function netcheck(interaction) {
       { name: 'Connect to discord.com', value: fmtTcp(discord), inline: true },
       { name: 'Connect to google.com', value: fmtTcp(google), inline: true },
       { name: 'What this means', value: verdict },
+      ...(() => {
+        const bad = [[tls1, 'TLS handshake'], [tls2, 'TLS handshake'], [http1, 'HTTPS request to /api_bridge.php']].filter(([r]) => !r.ok);
+        if (!bad.length) return [];
+        const lines = bad.map(([r, what]) => `${r.at} · ${ip} → ${site1.ip || host}:443 · ${what} · ${r.why}${r.ms != null ? ` after ${r.ms} ms` : ''}`);
+        if (bridge.state.lastErrorAt) lines.push(`${utc(bridge.state.lastErrorAt)} · ${ip} → ${site1.ip || host}:443 · bot's last regular check · ${bridge.state.lastError || 'failed'}`);
+        return [{ name: 'Failed attempts (copy this for Hostinger support)', value: '```\n' + lines.join('\n').slice(0, 990) + '\n```' }];
+      })(),
     ).setTimestamp()] });
 }
 
