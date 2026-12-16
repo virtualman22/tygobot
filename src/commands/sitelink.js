@@ -27,26 +27,55 @@ function tcpTime(host, port = 443, timeoutMs = 10_000) {
   });
 }
 const fmtTcp = r => (r.ok ? `✅ ${r.ms} ms` : `❌ ${r.why}`);
+/** Step 2: the secure (TLS) handshake on its own. A firewall that lets the connection open and then cuts it shows up here. */
+function tlsTime(host, timeoutMs = 10_000) {
+  const tls = require('tls');
+  return new Promise(resolve => {
+    const t0 = Date.now();
+    const sock = tls.connect({ host, port: 443, servername: host, family: 4 });
+    const done = r => { sock.destroy(); resolve(r); };
+    sock.setTimeout(timeoutMs, () => done({ ok: false, why: `no answer in ${timeoutMs / 1000}s` }));
+    sock.once('secureConnect', () => done({ ok: true, ms: Date.now() - t0 }));
+    sock.once('error', e => done({ ok: false, why: e.code || e.message }));
+  });
+}
+/** Step 3: a real request to the bridge, without the secret (the site should answer 401 at once). */
+async function httpTime(timeoutMs = 20_000) {
+  const t0 = Date.now();
+  try {
+    const r = await fetch(`${bridge.SITE}/api_bridge.php?action=ping`, { signal: AbortSignal.timeout(timeoutMs) });
+    await r.text().catch(() => '');
+    return { ok: r.status === 401 || r.ok, ms: Date.now() - t0, why: `HTTP ${r.status}`, status: r.status };
+  } catch (e) { return { ok: false, why: e?.cause?.code || (e?.name === 'TimeoutError' ? `no answer in ${timeoutMs / 1000}s` : e?.message || 'failed') }; }
+}
+const fmtHttp = r => (r.ok ? `✅ answered in ${r.ms} ms (${r.why}, as expected)` : `❌ ${r.why}`);
 
 async function netcheck(interaction) {
   await interaction.deferReply({ flags: 64 });
   const host = (() => { try { return new URL(bridge.SITE).hostname; } catch { return ''; } })();
   if (!host) return interaction.editReply('⚪ SITE_URL is not set.');
-  const [ip, site1, site2, site3, discord, google] = await Promise.all([
+  const [ip, site1, site2, site3, discord, google, tls1, tls2, http1] = await Promise.all([
     fetch('https://api.ipify.org', { signal: AbortSignal.timeout(6000) }).then(r => r.text()).then(t => (/^[\d.:a-f]+$/i.test(t.trim()) ? t.trim() : '?')).catch(() => '?'),
     tcpTime(host), new Promise(r => setTimeout(r, 300)).then(() => tcpTime(host)), new Promise(r => setTimeout(r, 600)).then(() => tcpTime(host)),
     tcpTime('discord.com'), tcpTime('www.google.com'),
+    tlsTime(host), new Promise(r => setTimeout(r, 400)).then(() => tlsTime(host)), httpTime(),
   ]);
+  const tlsOk = [tls1, tls2].filter(r => r.ok).length;
   const siteOk = [site1, site2, site3].filter(r => r.ok).length;
   const othersOk = discord.ok && google.ok;
-  const verdict = siteOk === 3 ? '🟢 The bot\'s server can connect to the website. If requests still fail, the site is slow to answer (see Connection in `/sitelink status`).'
+  const verdict = siteOk === 3 && tlsOk === 2 && http1.ok ? '🟢 The bot\'s server can reach the website and gets answers. If requests still fail, the site is slow to answer (see Connection in `/sitelink status`).'
+    : siteOk === 3 && othersOk ? `🔴 The connection to the website **opens, then the website's server cuts it off** (${tlsOk < 2 ? 'during the secure HTTPS handshake' : 'when the request is sent'}). `
+      + `That is a security filter on Hostinger's server (web application firewall / Imunify360 / ModSecurity), not the IP block list or hPanel's IP Manager. `
+      + `Send this to Hostinger support and ask them to whitelist **${ip}** in the server's WAF / Imunify360.`
     : !othersOk ? '🟠 The bot\'s server can\'t reach other websites either: a problem on Railway\'s side, not the website.'
     : `🔴 The website **does not accept connections from the bot's server** (${siteOk}/3 got through) while other websites work. `
-      + `The website's host (Hostinger) is blocking or dropping this IP: allow **${ip}** in Hostinger's firewall / IP manager, or send this to Hostinger support.`;
-  return interaction.editReply({ embeds: [new EmbedBuilder().setColor(siteOk === 3 ? '#2ECC71' : '#E74C3C').setTitle('🌐 Website link: network check')
+      + `The website's host (Hostinger) is blocking or dropping this IP: send this to Hostinger support and ask them to unblock **${ip}** (hPanel's IP Manager alone does not fix this).`;
+  return interaction.editReply({ embeds: [new EmbedBuilder().setColor(siteOk === 3 && tlsOk === 2 && http1.ok ? '#2ECC71' : '#E74C3C').setTitle('🌐 Website link: network check')
     .addFields(
       { name: 'Bot\'s outgoing IP (Railway)', value: `\`${ip}\``, inline: true },
       { name: `Connect to ${host}${site1.ip ? ` (${site1.ip})` : ''}`, value: [site1, site2, site3].map(fmtTcp).join(' · '), inline: false },
+      { name: 'Secure handshake (HTTPS)', value: [tls1, tls2].map(fmtTcp).join(' · '), inline: false },
+      { name: 'Request to the website', value: fmtHttp(http1), inline: false },
       { name: 'Connect to discord.com', value: fmtTcp(discord), inline: true },
       { name: 'Connect to google.com', value: fmtTcp(google), inline: true },
       { name: 'What this means', value: verdict },
