@@ -30,11 +30,14 @@ const fmtTcp = r => (r.ok ? `✅ ${r.ms} ms` : `❌ ${r.why}`);
 /** "2026-12-16 20:57:03.412 UTC": exact enough for Hostinger to find the attempt in their firewall logs. */
 const utc = ms => new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
 /** Step 2: the secure (TLS) handshake on its own. A firewall that lets the connection open and then cuts it shows up here. */
-function tlsTime(host, timeoutMs = 10_000) {
+function tlsTime(host, timeoutMs = 10_000, ip = '') {
   const tls = require('tls');
   return new Promise(resolve => {
     const t0 = Date.now(), at = utc(t0);
-    const sock = tls.connect({ host, port: 443, servername: host, family: 4 });
+    // ip given: connect to that IP WITHOUT the domain name (no SNI), like "openssl s_client -connect ip:443". The server then
+    // shows its default certificate, which doesn't match: only whether the handshake finishes matters here.
+    const sock = ip ? tls.connect({ host: ip, port: 443, family: 4, rejectUnauthorized: false })
+                    : tls.connect({ host, port: 443, servername: host, family: 4 });
     const done = r => { sock.destroy(); resolve(r); };
     sock.setTimeout(timeoutMs, () => done({ ok: false, why: `no answer in ${timeoutMs / 1000}s`, at }));
     sock.once('secureConnect', () => done({ ok: true, ms: Date.now() - t0, at }));
@@ -57,12 +60,14 @@ async function netcheck(interaction) {
   const host = (() => { try { return new URL(bridge.SITE).hostname; } catch { return ''; } })();
   if (!host) return interaction.editReply('⚪ SITE_URL is not set.');
   const relay = bridge.API_BASE !== bridge.SITE ? bridge.API_BASE : '';
-  const [ip, site1, site2, site3, discord, google, tls1, tls2, http1, viaRelay] = await Promise.all([
+  const siteIp = await new Promise(r => require('dns').lookup(host, { family: 4 }, (e, a) => r(e ? '' : a)));
+  const [ip, site1, site2, site3, discord, google, tls1, tls2, http1, viaRelay, noSni] = await Promise.all([
     fetch('https://api.ipify.org', { signal: AbortSignal.timeout(6000) }).then(r => r.text()).then(t => (/^[\d.:a-f]+$/i.test(t.trim()) ? t.trim() : '?')).catch(() => '?'),
     tcpTime(host), new Promise(r => setTimeout(r, 300)).then(() => tcpTime(host)), new Promise(r => setTimeout(r, 600)).then(() => tcpTime(host)),
     tcpTime('discord.com'), tcpTime('www.google.com'),
     tlsTime(host), new Promise(r => setTimeout(r, 400)).then(() => tlsTime(host)), httpTime(),
     relay ? httpTime(relay) : null,
+    siteIp ? new Promise(r => setTimeout(r, 800)).then(() => tlsTime(host, 10_000, siteIp)) : { ok: false, why: 'DNS lookup failed' },
   ]);
   const tlsOk = [tls1, tls2].filter(r => r.ok).length;
   const siteOk = [site1, site2, site3].filter(r => r.ok).length;
@@ -79,13 +84,14 @@ async function netcheck(interaction) {
       { name: 'Bot\'s outgoing IP (Railway)', value: `\`${ip}\``, inline: true },
       { name: `Connect to ${host}${site1.ip ? ` (${site1.ip})` : ''}`, value: [site1, site2, site3].map(fmtTcp).join(' · '), inline: false },
       { name: 'Secure handshake (HTTPS)', value: [tls1, tls2].map(fmtTcp).join(' · '), inline: false },
+      { name: `Handshake to ${siteIp || 'the IP'} without the domain name (no SNI)`, value: fmtTcp(noSni) + (tlsOk < 2 ? (noSni.ok ? '\n→ only connections naming the domain are reset: the filter is tied to the domain' : '\n→ reset as well: the filter is tied to the IP, not the domain') : ''), inline: false },
       { name: 'Request to the website', value: fmtHttp(http1), inline: false },
       ...(relay ? [{ name: `Request through the relay (${relay.replace(/^https?:\/\//, '')}), what the bot uses`, value: fmtHttp(viaRelay) + (viaRelay.ok ? '\n✅ The bot reaches the website through the relay, even if the direct lines above fail.' : ''), inline: false }] : []),
       { name: 'Connect to discord.com', value: fmtTcp(discord), inline: true },
       { name: 'Connect to google.com', value: fmtTcp(google), inline: true },
       { name: 'What this means', value: verdict },
       ...(() => {
-        const bad = [[tls1, 'TLS handshake'], [tls2, 'TLS handshake'], [http1, 'HTTPS request to /api_bridge.php']].filter(([r]) => !r.ok);
+        const bad = [[tls1, 'TLS handshake (SNI tygogambles.com)'], [tls2, 'TLS handshake (SNI tygogambles.com)'], [http1, 'HTTPS request to /api_bridge.php'], [noSni, 'TLS handshake without SNI']].filter(([r]) => r && !r.ok);
         if (!bad.length) return [];
         const lines = bad.map(([r, what]) => `${r.at} · ${ip} → ${site1.ip || host}:443 · ${what} · ${r.why}${r.ms != null ? ` after ${r.ms} ms` : ''}`);
         if (bridge.state.lastErrorAt) lines.push(`${utc(bridge.state.lastErrorAt)} · ${ip} → ${site1.ip || host}:443 · bot's last regular check · ${bridge.state.lastError || 'failed'}`);
