@@ -42,10 +42,10 @@ function tlsTime(host, timeoutMs = 10_000) {
   });
 }
 /** Step 3: a real request to the bridge, without the secret (the site should answer 401 at once). */
-async function httpTime(timeoutMs = 20_000) {
+async function httpTime(base = bridge.SITE, timeoutMs = 20_000) {
   const t0 = Date.now(), at = utc(t0);
   try {
-    const r = await fetch(`${bridge.SITE}/api_bridge.php?action=ping`, { signal: AbortSignal.timeout(timeoutMs) });
+    const r = await fetch(`${base}/api_bridge.php?action=ping`, { signal: AbortSignal.timeout(timeoutMs) });
     await r.text().catch(() => '');
     return { ok: r.status === 401 || r.ok, ms: Date.now() - t0, why: `HTTP ${r.status}`, status: r.status, at };
   } catch (e) { return { ok: false, at, ms: Date.now() - t0, why: e?.cause?.code || (e?.name === 'TimeoutError' ? `no answer in ${timeoutMs / 1000}s` : e?.message || 'failed') }; }
@@ -56,11 +56,13 @@ async function netcheck(interaction) {
   await interaction.deferReply({ flags: 64 });
   const host = (() => { try { return new URL(bridge.SITE).hostname; } catch { return ''; } })();
   if (!host) return interaction.editReply('⚪ SITE_URL is not set.');
-  const [ip, site1, site2, site3, discord, google, tls1, tls2, http1] = await Promise.all([
+  const relay = bridge.API_BASE !== bridge.SITE ? bridge.API_BASE : '';
+  const [ip, site1, site2, site3, discord, google, tls1, tls2, http1, viaRelay] = await Promise.all([
     fetch('https://api.ipify.org', { signal: AbortSignal.timeout(6000) }).then(r => r.text()).then(t => (/^[\d.:a-f]+$/i.test(t.trim()) ? t.trim() : '?')).catch(() => '?'),
     tcpTime(host), new Promise(r => setTimeout(r, 300)).then(() => tcpTime(host)), new Promise(r => setTimeout(r, 600)).then(() => tcpTime(host)),
     tcpTime('discord.com'), tcpTime('www.google.com'),
     tlsTime(host), new Promise(r => setTimeout(r, 400)).then(() => tlsTime(host)), httpTime(),
+    relay ? httpTime(relay) : null,
   ]);
   const tlsOk = [tls1, tls2].filter(r => r.ok).length;
   const siteOk = [site1, site2, site3].filter(r => r.ok).length;
@@ -72,12 +74,13 @@ async function netcheck(interaction) {
     : !othersOk ? '🟠 The bot\'s server can\'t reach other websites either: a problem on Railway\'s side, not the website.'
     : `🔴 The website **does not accept connections from the bot's server** (${siteOk}/3 got through) while other websites work. `
       + `The website's host (Hostinger) is blocking or dropping this IP: send this to Hostinger support and ask them to unblock **${ip}** (hPanel's IP Manager alone does not fix this).`;
-  return interaction.editReply({ embeds: [new EmbedBuilder().setColor(siteOk === 3 && tlsOk === 2 && http1.ok ? '#2ECC71' : '#E74C3C').setTitle('🌐 Website link: network check')
+  return interaction.editReply({ embeds: [new EmbedBuilder().setColor((siteOk === 3 && tlsOk === 2 && http1.ok) || viaRelay?.ok ? '#2ECC71' : '#E74C3C').setTitle('🌐 Website link: network check')
     .addFields(
       { name: 'Bot\'s outgoing IP (Railway)', value: `\`${ip}\``, inline: true },
       { name: `Connect to ${host}${site1.ip ? ` (${site1.ip})` : ''}`, value: [site1, site2, site3].map(fmtTcp).join(' · '), inline: false },
       { name: 'Secure handshake (HTTPS)', value: [tls1, tls2].map(fmtTcp).join(' · '), inline: false },
       { name: 'Request to the website', value: fmtHttp(http1), inline: false },
+      ...(relay ? [{ name: `Request through the relay (${relay.replace(/^https?:\/\//, '')}), what the bot uses`, value: fmtHttp(viaRelay) + (viaRelay.ok ? '\n✅ The bot reaches the website through the relay, even if the direct lines above fail.' : ''), inline: false }] : []),
       { name: 'Connect to discord.com', value: fmtTcp(discord), inline: true },
       { name: 'Connect to google.com', value: fmtTcp(google), inline: true },
       { name: 'What this means', value: verdict },
@@ -103,7 +106,7 @@ async function execute(interaction) {
         { name: 'Checking the site', value: !bridge.enabled() ? '-' : (st.fails ? `⏳ site unreachable ${st.fails}× in a row, slowing down: next try in ${Math.max(0, Math.round((st.nextAt - Date.now()) / 1000))}s`
             : `${Date.now() < st.busyUntil ? `every ${bridge.POLL_MS / 1000}s (busy)` : `every ${bridge.IDLE_MS / 1000}s (quiet)`}`)
             + `\nWoken by the site: ${st.wakes ? `${st.wakes}× since start, last ${ago(st.lastWake)}` : 'not yet (normal right after a restart; if it stays at 0 while things happen on the site, the site can\'t reach the bot and events come in on the slow check)'}`, inline: false },
-        { name: 'Site', value: bridge.SITE || '*SITE_URL not set*', inline: true },
+        { name: 'Site', value: (bridge.SITE || '*SITE_URL not set*') + (bridge.API_BASE !== bridge.SITE ? `\nrequests through the relay ${bridge.API_BASE.replace(/^https?:\/\//, '')}` : ''), inline: true },
         { name: 'GTB channel', value: ch(bridge.gtbChannelId()), inline: true },
         { name: 'Site tickets channel', value: ch(bridge.ticketChannelId()), inline: true },
         { name: 'Alt alerts channel', value: ch(bridge.altChannelId()), inline: true },

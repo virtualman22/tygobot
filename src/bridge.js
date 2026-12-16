@@ -17,13 +17,16 @@
  *   Lossback form             <-  schedule, open / closed by hand, new list (Ticket desk > Lossbacks); the bot reports what it runs back
  *
  * Needs (Railway variables):  SITE_URL, BRIDGE_SECRET   (same secret as 'bridge_secret' in the site's config.local.php)
- * Optional:                   BRIDGE_POLL_MS (4000), BRIDGE_IDLE_MS (30000), GTB_GUESS_MODE=hidden|close|live (hidden), GTB_CHANNEL_ID, SITE_TICKETS_CHANNEL_ID, ALT_CHANNEL_ID
+ * Optional:                   BRIDGE_URL: send the site requests through a relay (cloudflare-relay/worker.js) instead of
+ *                             straight to SITE_URL, for when the host's network filters the bot's IP. Links still use SITE_URL.
+ *                             BRIDGE_POLL_MS (4000), BRIDGE_IDLE_MS (30000), GTB_GUESS_MODE=hidden|close|live (hidden), GTB_CHANNEL_ID, SITE_TICKETS_CHANNEL_ID, ALT_CHANNEL_ID
  * Channels are normally set in Discord with  /setup set gtb_channel:#...  site_tickets_channel:#...  alt_channel:#...
  */
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { db, getSettings } = require('./db');
 
 const SITE = (process.env.SITE_URL || '').replace(/\/+$/, '').replace(/^(?!https?:\/\/)(?=.)/, 'https://');
+const API_BASE = (process.env.BRIDGE_URL || '').replace(/\/+$/, '').replace(/^(?!https?:\/\/)(?=.)/, 'https://') || SITE;   // where requests go
 const SECRET = process.env.BRIDGE_SECRET || '';
 const POLL_MS = Math.max(2000, Number(process.env.BRIDGE_POLL_MS) || 4000);           // while busy
 const IDLE_MS = Math.max(POLL_MS, Number(process.env.BRIDGE_IDLE_MS) || 30_000);     // when quiet
@@ -63,7 +66,7 @@ function netReason(e) {
 async function api(method, body, query = '', timeoutMs = 30_000) {
   let res;
   try {
-    res = await fetch(`${SITE}/api_bridge.php${query}`, {
+    res = await fetch(`${API_BASE}/api_bridge.php${query}`, {
       method,
       headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
@@ -74,7 +77,7 @@ async function api(method, body, query = '', timeoutMs = 30_000) {
     const err = new Error(netReason(e)); err.network = true; err.code = e?.cause?.code || e?.cause?.errors?.[0]?.code || ''; throw err;
   }
   const j = await res.json().catch(() => null);
-  if (!j) throw new Error(`the site answered HTTP ${res.status} (not JSON). Check SITE_URL.`);
+  if (!j) throw new Error(`the site answered HTTP ${res.status} (not JSON). Check ${API_BASE === SITE ? 'SITE_URL' : 'BRIDGE_URL'}.`);
   return j;
 }
 
@@ -406,11 +409,11 @@ function start(client) {
   if (!enabled()) { console.log('[site bridge] off (set SITE_URL and BRIDGE_SECRET to link the website)'); return; }
   if (timer) return;
   state.started = true;
-  console.log(`[site bridge] on: ${SITE}, woken by the site, polling every ${POLL_MS / 1000}s when busy / ${IDLE_MS / 1000}s when quiet, guesses posted ${GUESS_MODE === 'live' ? 'live' : GUESS_MODE === 'close' ? 'when guessing closes' : 'never (results only)'}`);
+  console.log(`[site bridge] on: ${SITE}${API_BASE !== SITE ? ` (requests through the relay ${API_BASE})` : ''}, woken by the site, polling every ${POLL_MS / 1000}s when busy / ${IDLE_MS / 1000}s when quiet, guesses posted ${GUESS_MODE === 'live' ? 'live' : GUESS_MODE === 'close' ? 'when guessing closes' : 'never (results only)'}`);
   state.busyUntil = Date.now() + BUSY_FOR;
   schedule(0);
   require('./siteSync').start(client, api);     // claim forms, rewards tracker and lossbacks -> website (old ones too)
   require('./transcripts').start(client);       // full history of every Discord ticket channel -> website (Ticket desk > Transcripts)
 }
 
-module.exports = { start, tick, wake, api, enabled, state, POLL_MS, IDLE_MS, cardEmbed, handle, SITE, gtbChannelId, ticketChannelId, altChannelId, _setClient: c => { clientRef = c; } };
+module.exports = { start, tick, wake, api, enabled, state, POLL_MS, IDLE_MS, API_BASE, cardEmbed, handle, SITE, gtbChannelId, ticketChannelId, altChannelId, _setClient: c => { clientRef = c; } };
